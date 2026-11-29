@@ -545,125 +545,32 @@ def run_migrations():
         # PERFORMANCE INDEXES
         # ==========================================
 
-        # Add index on conversations (session_id, created_at) for efficient history queries
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_conversations_session_created
-                ON conversations (session_id, created_at)
-            """))
-            conn.commit()
-            logger.info("Created index idx_conversations_session_created")
-        except Exception as e:
-            logger.warning(f"Index idx_conversations_session_created may already exist: {e}")
-            conn.rollback()
-
-        # Add index on documents (session_id, uploaded_at) for efficient listing
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_documents_session_uploaded
-                ON documents (session_id, uploaded_at)
-            """))
-            conn.commit()
-            logger.info("Created index idx_documents_session_uploaded")
-        except Exception as e:
-            logger.warning(f"Index idx_documents_session_uploaded may already exist: {e}")
-            conn.rollback()
-
-        # Add index on audio_recordings (session_id, created_at) for efficient listing
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_audio_recordings_session_created
-                ON audio_recordings (session_id, created_at)
-            """))
-            conn.commit()
-            logger.info("Created index idx_audio_recordings_session_created")
-        except Exception as e:
-            logger.warning(f"Index idx_audio_recordings_session_created may already exist: {e}")
-            conn.rollback()
-
-        # Add index on daily_plans (session_id, date) for efficient queries
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_daily_plans_session_date
-                ON daily_plans (session_id, date)
-            """))
-            conn.commit()
-            logger.info("Created index idx_daily_plans_session_date")
-        except Exception as e:
-            logger.warning(f"Index idx_daily_plans_session_date may already exist: {e}")
-            conn.rollback()
-
-        # Add index on session_collaborators (user_id) for finding user's collaborations
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_session_collaborators_user
-                ON session_collaborators (user_id)
-            """))
-            conn.commit()
-            logger.info("Created index idx_session_collaborators_user")
-        except Exception as e:
-            logger.warning(f"Index idx_session_collaborators_user may already exist: {e}")
-            conn.rollback()
-
-        # Add index on journal_entries (session_id, entry_date) for efficient queries
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_journal_entries_session_date
-                ON journal_entries (session_id, entry_date DESC)
-            """))
-            conn.commit()
-            logger.info("Created index idx_journal_entries_session_date")
-        except Exception as e:
-            logger.warning(f"Index idx_journal_entries_session_date may already exist: {e}")
-            conn.rollback()
-
-        # Add index on documents (category) for category filtering
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_documents_category
-                ON documents (category)
-            """))
-            conn.commit()
-            logger.info("Created index idx_documents_category")
-        except Exception as e:
-            logger.warning(f"Index idx_documents_category may already exist: {e}")
-            conn.rollback()
-
-        # Add index on audio_recordings (category) for category filtering
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_audio_recordings_category
-                ON audio_recordings (category)
-            """))
-            conn.commit()
-            logger.info("Created index idx_audio_recordings_category")
-        except Exception as e:
-            logger.warning(f"Index idx_audio_recordings_category may already exist: {e}")
-            conn.rollback()
-
-        # Add index on session_collaborators (session_id) for session lookups
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_session_collaborators_session
-                ON session_collaborators (session_id)
-            """))
-            conn.commit()
-            logger.info("Created index idx_session_collaborators_session")
-        except Exception as e:
-            logger.warning(f"Index idx_session_collaborators_session may already exist: {e}")
-            conn.rollback()
-
-        # Add index on journal_entries (session_id, created_at) for daily plan queries
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_journal_entries_session_created
-                ON journal_entries (session_id, created_at DESC)
-            """))
-            conn.commit()
-            logger.info("Created index idx_journal_entries_session_created")
-        except Exception as e:
-            logger.warning(f"Index idx_journal_entries_session_created may already exist: {e}")
-            conn.rollback()
+        # Checked first, like every startup statement (index_exists): Postgres takes the
+        # table's SHARE lock (which blocks writes) before it reads IF NOT EXISTS, so running
+        # these on every start blocked writes to six tables at each deploy and scale-up, and
+        # waited behind any long write transaction on them while new writes queued behind it.
+        performance_indexes = [
+            ("idx_conversations_session_created", "conversations (session_id, created_at)"),      # chat history
+            ("idx_documents_session_uploaded", "documents (session_id, uploaded_at)"),            # document list
+            ("idx_audio_recordings_session_created", "audio_recordings (session_id, created_at)"),  # recording list
+            ("idx_daily_plans_session_date", "daily_plans (session_id, date)"),
+            ("idx_session_collaborators_user", "session_collaborators (user_id)"),                # a user's shared sessions
+            ("idx_journal_entries_session_date", "journal_entries (session_id, entry_date DESC)"),
+            ("idx_documents_category", "documents (category)"),                                   # category filters
+            ("idx_audio_recordings_category", "audio_recordings (category)"),
+            ("idx_session_collaborators_session", "session_collaborators (session_id)"),
+            ("idx_journal_entries_session_created", "journal_entries (session_id, created_at DESC)"),  # digest queries
+        ]
+        for index_name, target in performance_indexes:
+            if index_exists(conn, index_name):
+                continue
+            try:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {index_name} ON {target}"))
+                conn.commit()
+                logger.info(f"Created index {index_name}")
+            except Exception as e:
+                logger.warning(f"Could not create index {index_name}: {e}")
+                conn.rollback()
 
         # ==========================================
         # ADMIN AUDIT LOG TABLE
@@ -1040,38 +947,45 @@ def run_migrations():
                     conn.rollback()
             else:
                 logger.info("updated_at column already exists in conversations")
+                # Steps 1 and 2 run only when the column still needs them. ALTER TABLE takes
+                # the ACCESS EXCLUSIVE lock even when it changes nothing, so running them on
+                # every start stopped all reads and writes of the chat table at each deploy
+                # and scale-up, and while it waited behind a long transaction (a profile or
+                # digest update holds one through its model call) every chat query queued.
+                updated_at_column = next(
+                    col for col in inspector.get_columns('conversations') if col['name'] == 'updated_at'
+                )
 
                 # One-time fix: allow NULL and reset updated_at for unedited messages
                 # Step 1: Make the column nullable if it isn't already
-                try:
-                    conn.execute(text(
-                        "ALTER TABLE conversations ALTER COLUMN updated_at DROP NOT NULL"
-                    ))
-                    conn.commit()
-                    logger.info("Made updated_at column nullable")
-                except Exception as e:
-                    # Column might already be nullable, that's okay
-                    logger.info(f"Column already nullable or error dropping NOT NULL: {e}")
+                if not updated_at_column['nullable']:
                     try:
-                        conn.rollback()
-                    except Exception:
-                        pass  # Rollback failure is acceptable
+                        conn.execute(text(
+                            "ALTER TABLE conversations ALTER COLUMN updated_at DROP NOT NULL"
+                        ))
+                        conn.commit()
+                        logger.info("Made updated_at column nullable")
+                    except Exception as e:
+                        logger.error(f"Failed to make updated_at nullable: {e}")
+                        try:
+                            conn.rollback()
+                        except Exception:
+                            pass  # Rollback failure is acceptable
 
                 # Step 2: Remove any DEFAULT value from updated_at column
-                try:
-                    # Drop any default value that might be set at the database level
-                    conn.execute(text(
-                        "ALTER TABLE conversations ALTER COLUMN updated_at DROP DEFAULT"
-                    ))
-                    conn.commit()
-                    logger.info("Dropped DEFAULT from updated_at column")
-                except Exception as e:
-                    # Column might already have no default, that's okay
-                    logger.info(f"updated_at column already has no default: {e}")
+                if updated_at_column.get('default') is not None:
                     try:
-                        conn.rollback()
-                    except Exception:
-                        pass  # Rollback failure is acceptable
+                        conn.execute(text(
+                            "ALTER TABLE conversations ALTER COLUMN updated_at DROP DEFAULT"
+                        ))
+                        conn.commit()
+                        logger.info("Dropped DEFAULT from updated_at column")
+                    except Exception as e:
+                        logger.error(f"Failed to drop the updated_at default: {e}")
+                        try:
+                            conn.rollback()
+                        except Exception:
+                            pass  # Rollback failure is acceptable
 
                 # Step 3: One-time reset of updated_at to NULL for all messages
                 # The message editing feature is new, so any non-NULL updated_at values
@@ -2068,14 +1982,16 @@ def run_migrations():
         # JOURNAL ENTRY EMBEDDINGS (pgvector)
         # ==========================================
 
-        # Enable pgvector extension (idempotent)
-        try:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-            conn.commit()
-            logger.info("pgvector extension enabled")
-        except Exception as e:
-            logger.error(f"Failed to enable pgvector extension: {e}")
-            conn.rollback()
+        # Enable pgvector extension (checked first, like every startup statement)
+        has_vector = conn.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).first()
+        if not has_vector:
+            try:
+                conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                conn.commit()
+                logger.info("pgvector extension enabled")
+            except Exception as e:
+                logger.error(f"Failed to enable pgvector extension: {e}")
+                conn.rollback()
 
         # Create journal_entry_embeddings table
         if 'journal_entry_embeddings' not in inspector.get_table_names():
