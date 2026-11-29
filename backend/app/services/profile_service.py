@@ -173,12 +173,23 @@ def _stated_strengths(item: Dict) -> set:
     return _strengths(item.get("name")) | _strengths(item.get("dose"))
 
 
-def _strength_only_in_name(existing: Dict, new_item: Dict) -> Optional[str]:
-    """`new_item`'s name when it states a strength and `existing` states none anywhere
-    ("Levothyroxine 100 mcg" for a listed "Levothyroxine" with no dose). That name is new
-    information, not a spelling of the old one."""
-    name = new_item.get("name")
-    return name if _strengths(name) and not _stated_strengths(existing) else None
+def _name_adds_detail(list_name: str, existing: Dict, new_item: Dict) -> Optional[str]:
+    """`new_item`'s name when it says something `existing` doesn't, which the profile would
+    otherwise lose (names are compared without it): a medication strength `existing` states
+    nowhere ("Levothyroxine 100 mcg" for a listed "Levothyroxine" with no dose), or words in
+    parentheses on the same name ("Insulin (Lantus)" for "Insulin", "Pressure ulcer
+    (sacrum)" for "Pressure ulcer")."""
+    primary = PRIMARY_FIELDS.get(list_name)
+    if list_name not in NAMED_LISTS or not primary:
+        return None
+    name = new_item.get(primary)
+    if not isinstance(name, str):
+        return None
+    if list_name == "medications" and _strengths(name) and not _stated_strengths(existing):
+        return name
+    main_new, inner_new = _name_keys(list_name, name)
+    main_old, inner_old = _name_keys(list_name, existing.get(primary))
+    return name if inner_new and not inner_old and main_new == main_old else None
 
 
 def _name_keys(list_name: str, value: Any) -> Tuple[str, set]:
@@ -1462,11 +1473,22 @@ class ProfileService:
         found = ProfileService._repeats(items, list_name, new_item)
         if not found:
             return None
-        first = found[0][0]
-        if all(ProfileService._match_kind(list_name, first, other) for other, _ in found[1:]):
+        if ProfileService._one_thing(list_name, [item for item, _ in found]):
             return found[0]
         return next(((item, kind) for item, kind in found
                      if not ProfileService._new_in(item, new_item, list_name, kind)), None)
+
+    @staticmethod
+    def _one_thing(list_name: str, items: List[Dict]) -> bool:
+        """Whether `items` are copies of one thing rather than different things."""
+        return all(ProfileService._match_kind(list_name, items[0], other) for other in items[1:])
+
+    @staticmethod
+    def _could_be_several(items: List[Dict], list_name: str, item: Dict) -> bool:
+        """Whether `item` repeats two or more different things among `items` (itself left
+        out): "Insulin" beside "Insulin (Lantus)" and "Insulin (Humalog)"."""
+        found = [other for other, _ in ProfileService._repeats([x for x in items if x is not item], list_name, item)]
+        return len(found) > 1 and not ProfileService._one_thing(list_name, found)
 
     @staticmethod
     def _new_in(existing: Dict, new_item: Optional[Dict], list_name: str, kind: str) -> Dict:
@@ -1478,25 +1500,25 @@ class ProfileService:
 
     @staticmethod
     def _missing_fields(existing: Dict, new_item: Optional[Dict], list_name: Optional[str] = None) -> Dict:
-        """The fields of `new_item` that `existing` has no value for. For medications that
-        includes a strength only the new name states, carried as the name."""
+        """The fields of `new_item` that `existing` has no value for. With a `list_name`, that
+        includes a name that adds detail (`_name_adds_detail`), carried as the name."""
         fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
                   if k != "id" and v not in _EMPTY and existing.get(k) in _EMPTY}
-        if list_name == "medications" and new_item and (name := _strength_only_in_name(existing, new_item)):
-            fields["name"] = name
+        if list_name and new_item and (name := _name_adds_detail(list_name, existing, new_item)):
+            fields[PRIMARY_FIELDS[list_name]] = name
         return fields
 
     @staticmethod
     def _changed_fields(existing: Dict, new_item: Optional[Dict], list_name: str) -> Dict:
         """The fields of `new_item` that say something `existing` doesn't: missing there, or
         different. The name stays as it is ("Acetaminophen (Tylenol)" doesn't become
-        "Tylenol"), except a medication name stating a strength the item gives nowhere: a
-        listed "Levothyroxine" becomes "Levothyroxine 100 mcg"."""
+        "Tylenol"), except one that adds detail (`_name_adds_detail`): a listed
+        "Levothyroxine" becomes "Levothyroxine 100 mcg", "Insulin" becomes "Insulin (Lantus)"."""
         primary = PRIMARY_FIELDS.get(list_name)
         fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
                   if k not in ("id", primary) and v not in _EMPTY and not ProfileService._same(existing.get(k), v)}
-        if list_name == "medications" and new_item and (name := _strength_only_in_name(existing, new_item)):
-            fields["name"] = name
+        if new_item and (name := _name_adds_detail(list_name, existing, new_item)):
+            fields[primary] = name
         return fields
 
     @staticmethod
@@ -1659,9 +1681,12 @@ class ProfileService:
         written in one go (a new or regenerated profile): the first gains what the repeat
         adds. Nobody reviews this profile, so only a plain repeat is merged: one that names
         the same thing ("same", never a misheard-looking caregiver name) and disagrees with
-        nothing the first says (a strength only its name states counts as filling a gap).
-        Anything else stays as its own item, for the person to see. Returns how many were
-        merged."""
+        nothing the first says (a strength or words in parentheses only its name states count
+        as filling a gap). A name that could be any of several different items in the list
+        ("Insulin" beside "Insulin (Lantus)" and "Insulin (Humalog)", in any order) is merged
+        with none of them: it goes only when it says nothing they don't, and a match that
+        says nothing it doesn't goes instead. Anything else stays as its own item, for the
+        person to see. Returns how many were merged."""
         merged = 0
         lists = [(name, profile_data.get(name)) for name in PRIMARY_FIELDS if name not in PREFERENCES_ARRAY_FIELDS]
         preferences = profile_data.get("preferences")
@@ -1670,15 +1695,32 @@ class ProfileService:
         for list_name, items in lists:
             if not isinstance(items, list):
                 continue
+            # Every item still in the list, kept or not reached yet: whether a name could be
+            # several things depends on the whole reply, not on what came before it.
+            live = [item for item in items if isinstance(item, dict)]
             kept: List[Any] = []
             for item in items:
                 found = ProfileService._matching_item(kept, list_name, item) if isinstance(item, dict) else None
                 if found and found[1] == "same":
-                    missing = ProfileService._missing_fields(found[0], item, list_name)
-                    if ProfileService._changed_fields(found[0], item, list_name).keys() <= missing.keys():
-                        found[0].update(missing)
-                        merged += 1
-                        continue
+                    target = found[0]
+                    if (ProfileService._could_be_several(live, list_name, item)
+                            or ProfileService._could_be_several(live, list_name, target)):
+                        if not ProfileService._new_in(target, item, list_name, "same"):
+                            live = [x for x in live if x is not item]
+                            merged += 1
+                            continue
+                        if not ProfileService._new_in(item, target, list_name, "same"):
+                            kept = [item if x is target else x for x in kept]
+                            live = [x for x in live if x is not target]
+                            merged += 1
+                            continue
+                    else:
+                        missing = ProfileService._missing_fields(target, item, list_name)
+                        if ProfileService._changed_fields(target, item, list_name).keys() <= missing.keys():
+                            target.update(missing)
+                            live = [x for x in live if x is not item]
+                            merged += 1
+                            continue
                 kept.append(item)
             items[:] = kept
         return merged

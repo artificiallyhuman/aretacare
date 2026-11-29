@@ -440,8 +440,9 @@ don't differ. A caregiver with the same `relationship` whose name adds a surname
 more) counts as the same person, since names from Talk and recordings are often misheard; such a match only fills in
 what the listed caregiver lacks. No other list allows a spelling difference.
 - A suggested `add` of something already in the profile becomes an `edit` carrying only
-  what's new, or is dropped. A strength that only the new name states counts as new: the
-  `edit` renames the item ("Levothyroxine" → "Levothyroxine 100 mcg").
+  what's new, or is dropped. A strength, or words in parentheses on the same name, that only
+  the new name states count as new: the `edit` renames the item ("Levothyroxine" →
+  "Levothyroxine 100 mcg", "Insulin" → "Insulin (Lantus)").
 - An `add` of something already waiting is merged into the waiting change, which gets a new
   `id`, so a review screen can't accept values it didn't show.
 - An `add` that could be either of two different items, listed or waiting ("Levothyroxine"
@@ -457,7 +458,9 @@ caregiver name only fills gaps).
 
 A new or regenerated profile is written with no review, so only plain repeats within each
 list are merged there: the same name, and nothing that disagrees. A misheard-looking
-caregiver name or a conflicting value stays as its own item for the person to see.
+caregiver name or a conflicting value stays as its own item for the person to see, and a
+generic name that could be several items ("Insulin" beside "Insulin (Lantus)" and
+"Insulin (Humalog)") is merged with none of them.
 
 `/section` accepts exactly the eight sections the clients edit — `patient` and `preferences`
 (objects), and `caregivers`, `providers`, `conditions`, `medications`, `allergies`, `events`

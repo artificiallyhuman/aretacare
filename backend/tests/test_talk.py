@@ -976,6 +976,50 @@ def test_a_strength_written_only_in_the_name_is_kept():
     assert ProfileService.screen_suggestion(with_dose, [], add).reason == "in_profile"
 
 
+def test_a_generic_name_never_swallows_specific_ones():
+    """A new profile (written with no review) listing "Insulin" beside "Insulin (Lantus)"
+    and "Insulin (Humalog)" kept only "Insulin": the brands, in parentheses, were dropped as
+    repeats. Whatever the order, both specific items survive, and a generic one is merged
+    into neither of them."""
+    import copy
+    import itertools
+    from app.services.profile_service import ProfileService
+
+    def collapsed(list_name, field, items):
+        profile = {list_name: copy.deepcopy(list(items))}
+        ProfileService._collapse_repeats(profile)
+        return profile[list_name]
+
+    for order in itertools.permutations([{"name": "Insulin"}, {"name": "Insulin (Lantus)"},
+                                         {"name": "Insulin (Humalog)"}]):
+        names = sorted(m["name"] for m in collapsed("medications", "name", order))
+        assert names == ["Insulin (Humalog)", "Insulin (Lantus)"], order   # the bare "Insulin" says nothing more
+
+    # A generic entry with details of its own can't be attributed to either brand: all three stay.
+    for order in itertools.permutations([{"name": "Insulin", "dose": "10 units"}, {"name": "Insulin (Lantus)"},
+                                         {"name": "Insulin (Humalog)"}]):
+        meds = {m["name"]: m for m in collapsed("medications", "name", order)}
+        assert sorted(meds) == ["Insulin", "Insulin (Humalog)", "Insulin (Lantus)"], order
+        assert meds["Insulin"]["dose"] == "10 units" and "dose" not in meds["Insulin (Lantus)"], order
+
+    for order in itertools.permutations([{"clinical_term": "Pressure ulcer", "status": "active"},
+                                         {"clinical_term": "Pressure ulcer (sacrum)"},
+                                         {"clinical_term": "Pressure ulcer (left heel)"}]):
+        terms = sorted(c["clinical_term"] for c in collapsed("conditions", "clinical_term", order))
+        assert "Pressure ulcer (sacrum)" in terms and "Pressure ulcer (left heel)" in terms, order
+
+    # With only one specific item, the generic one is that item, and the name keeps the detail.
+    for order in itertools.permutations([{"name": "Insulin", "dose": "10 units"}, {"name": "Insulin (Lantus)"}]):
+        assert collapsed("medications", "name", order) == [{"name": "Insulin (Lantus)", "dose": "10 units"}], order
+
+    # A suggestion that adds the detail to a listed item is an update that renames it.
+    listed = {"conditions": [{"id": "con_ulcer01", "clinical_term": "Pressure ulcer"}]}
+    sacrum = list_add("ulcer002", "conditions", {"clinical_term": "Pressure ulcer (sacrum)"})
+    edit = ProfileService.screen_suggestion(listed, [], sacrum).change
+    assert edit["change_type"] == "edit"
+    assert edit["new_value"] == {"id": "con_ulcer01", "clinical_term": "Pressure ulcer (sacrum)"}
+
+
 def test_an_add_that_could_be_two_prescriptions_picks_neither():
     """With Levothyroxine 100 mcg and 25 mcg listed, "Levothyroxine, daily" names no
     strength: putting it on the first one would change a prescription nobody chose."""

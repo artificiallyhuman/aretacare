@@ -179,6 +179,7 @@ const PrivacyPolicy = () => {
                   <li><strong>Image cache:</strong> Viewed images (documents, thumbnails) are cached in device memory for performance and cleared on logout or when the device needs to reclaim memory</li>
                   <li><strong>Response cache:</strong> Recent API responses are cached temporarily in device memory to improve performance. All caches are cleared on logout</li>
                   <li><strong>Preferences:</strong> Non-sensitive settings (active session, selected tab, biometric lock preference) are stored in app-local storage and cleared on logout. The Use in CarPlay setting belongs to the iPhone and is kept after logout, so signing in again can't turn CarPlay back on</li>
+                  <li><strong>Recordings waiting to upload:</strong> A recording whose upload fails is kept in the app&apos;s private storage, protected by iOS file encryption and excluded from backups, until it uploads or you discard it. Only the person who recorded it sees it</li>
                   <li><strong>Temporary files:</strong> Audio recordings and document previews may create temporary files that are automatically deleted after use</li>
                 </ul>
               </div>
@@ -504,7 +505,7 @@ const PrivacyPolicy = () => {
                   <li>Your push notification device tokens (iOS app)</li>
                 </ul>
                 <p className="text-gray-700 dark:text-gray-300 leading-relaxed text-base mt-3">
-                  On the iOS app, logging out clears all locally stored data including Keychain tokens, cached images, cached API responses, and app preferences (the Use in CarPlay setting, which belongs to the iPhone, is kept). Uninstalling the app removes all on-device data. Keychain items may persist after uninstallation on some iOS versions; logging out before uninstalling ensures complete removal.
+                  On the iOS app, signing out clears locally stored data including Keychain tokens, cached images, cached API responses, and app preferences (the Use in CarPlay setting, which belongs to the iPhone, is kept). Recordings waiting to upload are deleted when you sign out yourself. When the app signs you out on its own (after inactivity, when your session expires, or to sign in again after a password or email change), they stay on the device so you can upload them after signing back in, and they are deleted if someone else signs in instead. Uninstalling the app removes all on-device data. Keychain items may persist after uninstallation on some iOS versions; logging out before uninstalling ensures complete removal.
                 </p>
               </div>
 
