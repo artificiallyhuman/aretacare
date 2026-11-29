@@ -752,6 +752,9 @@ def test_talk_turns_a_repeated_medication_into_an_update(client, db, alice, talk
     assert suggest("edit", {"frequency": "once daily"}, "med_abc123")[1] is True        # already waiting
     text, is_error = suggest("add", {"name": "Lisinopril", "dose": "20 mg"})
     assert not is_error and "another strength (item id med_abc123)" in text and "separate medication" in text
+    # Now it could be the listed 10 mg or the waiting 20 mg: Talk asks which instead of guessing.
+    text, is_error = suggest("add", {"name": "Lisinopril", "notes": "Taken with breakfast"})
+    assert is_error and "more than one item" in text and "med_abc123" in text
     db.expire_all()
     update, separate = db.query(Profile).filter(Profile.session_id == alice.session_id).one().pending_changes
     assert update["change_type"] == "edit" and update["item_id"] == "med_abc123"
@@ -960,6 +963,42 @@ def test_a_strength_written_only_in_the_name_is_kept():
     # When the listed one already states it (here in its dose), the name says nothing new.
     with_dose = {"medications": [{"id": "med_levo01", "name": "Levothyroxine", "dose": "100 mcg"}]}
     assert ProfileService.screen_suggestion(with_dose, [], add).reason == "in_profile"
+
+
+def test_an_add_that_could_be_two_prescriptions_picks_neither():
+    """With Levothyroxine 100 mcg and 25 mcg listed, "Levothyroxine, daily" names no
+    strength: putting it on the first one would change a prescription nobody chose."""
+    from app.services.profile_service import ProfileService
+
+    def profile():
+        return {"medications": [{"id": "med_levo100", "name": "Levothyroxine", "dose": "100 mcg"},
+                                {"id": "med_levo025", "name": "Levothyroxine", "dose": "25 mcg"}]}
+
+    daily = list_add("levodaly", "medications", {"name": "Levothyroxine", "frequency": "daily"})
+    bare = list_add("levobare", "medications", {"name": "levothyroxine"})
+
+    screened = ProfileService.screen_suggestion(profile(), [], daily)        # an AI update queues it as it is
+    assert screened.action == "queue" and screened.change is daily
+    assert [c["id"] for c in screened.could_be] == ["med_levo100", "med_levo025"]
+    assert ProfileService.screen_suggestion(profile(), [], bare).reason == "in_profile"   # adds nothing to either
+    assert ProfileService._accepted_repeat(profile(), daily, daily["new_value"]) is None  # accepted: its own entry
+    assert [c["id"] for c in ProfileService._reconcile_pending_changes(profile(), [daily, bare])] == ["levodaly"]
+
+    # A listed one and a waiting one are a choice too.
+    listed_100 = {"medications": profile()["medications"][:1]}
+    waiting_25 = list_add("levo0025", "medications", {"name": "Levothyroxine", "dose": "25 mcg"})
+    assert ProfileService.screen_suggestion(listed_100, [waiting_25], daily).could_be
+
+    # A new profile keeps it as its own item, and drops a bare repeat.
+    new_profile = {"medications": [{"name": "Levothyroxine", "dose": "100 mcg"}, {"name": "Levothyroxine", "dose": "25 mcg"},
+                                   {"name": "Levothyroxine", "frequency": "daily"}, {"name": "Levothyroxine"}]}
+    assert ProfileService._collapse_repeats(new_profile) == 1 and len(new_profile["medications"]) == 3
+
+    # Copies of one thing (a duplicate from before) aren't a choice: the first is updated.
+    copies = {"medications": [{"id": "med_ibu00001", "name": "Ibuprofen"}, {"id": "med_ibu00002", "name": "ibuprofen"}]}
+    every_6h = list_add("ibu6hrly", "medications", {"name": "Ibuprofen", "frequency": "every 6 hours"})
+    edit = ProfileService.screen_suggestion(copies, [], every_6h).change
+    assert edit["change_type"] == "edit" and edit["item_id"] == "med_ibu00001"
 
 
 def test_profile_logs_carry_no_health_content(db, alice, monkeypatch, caplog):

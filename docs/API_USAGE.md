@@ -439,6 +439,9 @@ don't differ.
   `edit` renames the item ("Levothyroxine" → "Levothyroxine 100 mcg").
 - An `add` of something already waiting is merged into the waiting change, which gets a new
   `id`, so a review screen can't accept values it didn't show.
+- An `add` that could be either of two different items, listed or waiting ("Levothyroxine"
+  with 100 mcg and 25 mcg listed), is queued as it is unless it adds nothing to one of them.
+  Talk asks the person which one instead.
 - An `edit` or `delete` that changes nothing is dropped, and so is one whose item is gone.
 - A second `edit` of the same item or field is merged into the waiting one, and a second
   `delete` is dropped.

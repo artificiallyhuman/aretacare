@@ -684,9 +684,12 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
     pending = list(profile.pending_changes or [])
     where = "in the app for when they're parked." if ctx.driving else "in the Health Profile screen."
     screened = ProfileService.screen_suggestion(data, pending, change)
-    def item_ref(item: Optional[Dict]) -> str:
+    def safe_id(item: Optional[Dict]) -> Optional[str]:
         item_id = (item or {}).get("id")
-        return f" (item id {item_id})" if isinstance(item_id, str) and re.fullmatch(r"[\w-]{1,64}", item_id) else ""
+        return item_id if isinstance(item_id, str) and re.fullmatch(r"[\w-]{1,64}", item_id) else None
+
+    def item_ref(item: Optional[Dict]) -> str:
+        return f" (item id {safe_id(item)})" if safe_id(item) else ""
 
     if screened.action == "skip":
         if screened.reason == "in_profile":
@@ -697,6 +700,13 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
             raise ToolError("A suggestion for that is already waiting for review, with nothing new to add. "
                             "Don't suggest it again: tell the person it is already waiting " + where)
         raise ToolError("The Health Profile already says that, so there is nothing to suggest. Tell the person.")
+    if screened.could_be:
+        # Talk can ask; an AI update can't, so there the add is queued as it is.
+        ids = ", ".join(i for i in map(safe_id, screened.could_be) if i)
+        listed = f" (item ids {ids})" if ids else ""
+        raise ToolError(f"That could be more than one item in the Health Profile or waiting for review{listed}, "
+                        "and nothing in it says which. Ask the person which one they mean (for a medication, its "
+                        "strength), then suggest an edit of that item, or include what tells this one apart.")
     change = screened.change
     note = ""
     if screened.replaces is not None:

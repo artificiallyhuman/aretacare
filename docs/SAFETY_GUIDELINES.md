@@ -275,6 +275,7 @@ converse with the user, so they don't carry it.
 - Matching ignores case, punctuation, a name in parentheses, a medication's pill form ("tablet"), and a provider's title or credentials. It never guesses at spelling for medications, conditions, allergies or providers: a drug name one letter off can be a different drug, and a duplicate the person can delete is safer than a real medication silently dropped. Only a caregiver's name gets that allowance (same relationship; a misheard first name or an added surname)
 - A release form is part of a medication's name (Metformin ER is not Metformin), and two entries that state different strengths, in the name or the dose, are two medications: people take Levothyroxine 100 mcg and 25 mcg together, and treating the second as a dose change would let "Accept all" replace a real prescription. A changed dose is suggested as an edit of the listed medication
 - A repeated medication with new details (a frequency, or a strength it didn't state) is shown as an update for the person to review, never applied on its own
+- A suggestion that could be either of two different items ("Levothyroxine, daily" when 100 mcg and 25 mcg are listed) is never put on one of them: it stays its own suggestion, and Talk asks the person which one they mean
 
 ### Terminology
 

@@ -198,6 +198,7 @@ class Screened(NamedTuple):
     reason: Optional[str] = None     # why skipped: "in_profile", "waiting" or "no_change"
     match: Optional[Dict] = None     # the profile item an add turned out to repeat
     other_strength: Optional[Dict] = None  # a listed medication this add names at another strength
+    could_be: Optional[List[Dict]] = None  # two or more different items an add could repeat (none chosen)
 
 # Initialize OpenAI client. SDK retries off: one call is one bounded HTTP
 # attempt, so a degraded API can't stretch a request to timeout × 3.
@@ -1417,20 +1418,48 @@ class ProfileService:
         return "same"
 
     @staticmethod
-    def _matching_item(items: Any, list_name: str, new_item: Dict) -> Optional[Tuple[Dict, str]]:
-        """The item in `items` that `new_item` repeats and how ("same" before "variant")."""
-        variant = None
+    def _repeats(items: Any, list_name: str, new_item: Dict) -> List[Tuple[Dict, str]]:
+        """Every item in `items` that `new_item` repeats, and how: the item with its id if
+        there is one, else the "same" matches, else the "variant" ones."""
         proposed_id = new_item.get("id")
+        same: List[Tuple[Dict, str]] = []
+        variants: List[Tuple[Dict, str]] = []
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
                 continue
-            kind = "same" if proposed_id and item.get("id") == proposed_id else \
-                ProfileService._match_kind(list_name, item, new_item)
+            if proposed_id and item.get("id") == proposed_id:
+                return [(item, "same")]
+            kind = ProfileService._match_kind(list_name, item, new_item)
             if kind == "same":
-                return item, kind
-            if kind == "variant" and variant is None:
-                variant = (item, kind)
-        return variant
+                same.append((item, kind))
+            elif kind == "variant":
+                variants.append((item, kind))
+        return same or variants
+
+    @staticmethod
+    def _matching_item(items: Any, list_name: str, new_item: Dict) -> Optional[Tuple[Dict, str]]:
+        """The item in `items` that `new_item` repeats and how ("same" before "variant").
+
+        When it could be two different things ("Levothyroxine, daily" with 100 mcg and
+        25 mcg listed), it matches only one it adds nothing to: picking one would put a
+        detail on a prescription nobody chose. Copies of one thing (a duplicate already in
+        the list) aren't a choice, so the first is used."""
+        found = ProfileService._repeats(items, list_name, new_item)
+        if not found:
+            return None
+        first = found[0][0]
+        if all(ProfileService._match_kind(list_name, first, other) for other, _ in found[1:]):
+            return found[0]
+        return next(((item, kind) for item, kind in found
+                     if not ProfileService._new_in(item, new_item, list_name, kind)), None)
+
+    @staticmethod
+    def _new_in(existing: Dict, new_item: Optional[Dict], list_name: str, kind: str) -> Dict:
+        """What `new_item`, matched to `existing` as `kind`, would add to it. A misheard-looking
+        caregiver name ("variant") only fills gaps."""
+        if kind == "variant":
+            return ProfileService._missing_fields(existing, new_item)
+        return ProfileService._changed_fields(existing, new_item, list_name)
 
     @staticmethod
     def _missing_fields(existing: Dict, new_item: Optional[Dict], list_name: Optional[str] = None) -> Dict:
@@ -1531,6 +1560,10 @@ class ProfileService:
         - An add of something already waiting is merged into that suggestion, which it
           replaces (new id, so a review screen showing the old one can't accept unseen
           values), or is skipped ("waiting") when it adds nothing.
+        - An add that could be either of two different items, listed or waiting
+          ("Levothyroxine, daily" with 100 mcg and 25 mcg listed), is queued as it is, with
+          `could_be` naming them (Talk asks the person instead), unless it adds nothing to
+          one of them.
         - An edit or delete that changes nothing, or targets an item that's gone, is skipped
           ("no_change"); a second edit of the same item or field is merged into the waiting
           one, and a second delete is skipped.
@@ -1539,30 +1572,32 @@ class ProfileService:
         list_name = ProfileService._list_name(change)
         item = ProfileService._added_item(change.get("new_value"), list_name) if list_name else None
         if change.get("change_type") == "add" and item:
-            found = ProfileService._matching_item(ProfileService._items_in(profile_data, list_name), list_name, item)
+            # The profile's items and the adds waiting for review, matched together: an add
+            # that could be a listed item or a waiting one is a choice like any other.
+            listed = ProfileService._items_in(profile_data, list_name)
+            waiting = [(other, ProfileService._added_item(other.get("new_value"), list_name)) for other in pending
+                       if other.get("change_type") == "add" and ProfileService._list_name(other) == list_name]
+            waiting = [(other, value) for other, value in waiting if value]
+            candidates = listed + [value for _, value in waiting]
+            found = ProfileService._matching_item(candidates, list_name, item)
             if found:
                 existing, kind = found
-                fields = (ProfileService._missing_fields(existing, item) if kind == "variant"
-                          else ProfileService._changed_fields(existing, item, list_name))
-                edit = ProfileService._as_edit(change, existing, list_name, fields)
-                result = ProfileService.screen_suggestion(profile_data, pending, edit) if edit else None
-                if result is None or result.reason == "no_change":
-                    return Screened("skip", reason="in_profile", match=existing)
-                return result._replace(match=existing)
-            for other in pending:
-                if other.get("change_type") != "add" or ProfileService._list_name(other) != list_name:
-                    continue
-                waiting = ProfileService._added_item(other.get("new_value"), list_name)
-                found = ProfileService._matching_item([waiting], list_name, item) if waiting else None
-                if not found:
-                    continue
-                extra = (ProfileService._missing_fields(waiting, item) if found[1] == "variant"
-                         else ProfileService._changed_fields(waiting, item, list_name))
-                if not extra:
+                fields = ProfileService._new_in(existing, item, list_name, kind)
+                owner = next((other for other, value in waiting if value is existing), None)
+                if owner is None:
+                    edit = ProfileService._as_edit(change, existing, list_name, fields)
+                    result = ProfileService.screen_suggestion(profile_data, pending, edit) if edit else None
+                    if result is None or result.reason == "no_change":
+                        return Screened("skip", reason="in_profile", match=existing)
+                    return result._replace(match=existing)
+                if not fields:
                     return Screened("skip", reason="waiting")
-                return Screened("queue", {**change, "new_value": {**copy.deepcopy(waiting), **extra}}, replaces=other)
-            other_strength = (ProfileService._listed_at_other_strength(
-                ProfileService._items_in(profile_data, list_name), item) if list_name == "medications" else None)
+                return Screened("queue", {**change, "new_value": {**copy.deepcopy(existing), **fields}}, replaces=owner)
+            could_be = [value for value, _ in ProfileService._repeats(candidates, list_name, item)]
+            if could_be:
+                return Screened("queue", change, could_be=could_be)
+            other_strength = (ProfileService._listed_at_other_strength(listed, item)
+                              if list_name == "medications" else None)
             return Screened("queue", change, other_strength=other_strength)
 
         reconciled = ProfileService._reconcile_one(profile_data or {}, change)
@@ -1589,7 +1624,8 @@ class ProfileService:
         live item and the fields to write into it. What the person accepted wins over what
         the item says ("once daily" accepted over "twice daily"), except that a misheard
         caregiver name only fills gaps. The name is rewritten only to add a medication
-        strength the item gave nowhere. Another strength isn't a repeat (`_match_kind`)."""
+        strength the item gave nowhere. Another strength isn't a repeat (`_match_kind`), and
+        an add that could be two different items is added as its own (`_matching_item`)."""
         if change.get("change_type") != "add":
             return None
         list_name = ProfileService._list_name(change, value)
@@ -1600,9 +1636,7 @@ class ProfileService:
         if not found:
             return None
         existing, kind = found
-        fields = (ProfileService._missing_fields(existing, new_item) if kind == "variant"
-                  else ProfileService._changed_fields(existing, new_item, list_name))
-        return existing, fields
+        return existing, ProfileService._new_in(existing, new_item, list_name, kind)
 
     @staticmethod
     def _collapse_repeats(profile_data: Dict) -> int:
