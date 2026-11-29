@@ -124,6 +124,7 @@ AretaCare implements comprehensive security measures:
 - **Account Enumeration Prevention**: Registration returns identical responses for existing and new emails
 - **Sign Out Everywhere**: Users can end all active sign-ins (also removes registered push-notification devices)
 - **Biometric Re-Auth (iOS)**: Opt-in Face ID/Touch ID lock on foreground return after 5 min, including app relaunch after iOS terminates the backgrounded app (unknown states fail locked); passcode fallback; opaque lock screen hides health data
+- **CarPlay (iOS)**: Talk works in the car while the iPhone is locked, as Apple requires. The car's screen shows only fixed labels, care-session names and the names of the people a care session is shared with; answers are spoken, never shown. The Face ID lock covers only the iPhone's own screen, so **Use in CarPlay** (Settings → Security, on by default) turns AretaCare off in the car
 
 ### Multi-Factor Authentication (MFA)
 - **Passkeys (WebAuthn)**: Phishing-resistant authentication using biometrics or hardware keys; maximum 10 per account; supported for MFA login on both web (WebAuthn API) and iOS (ASAuthorizationController with Face ID/Touch ID)
@@ -168,7 +169,7 @@ AretaCare implements comprehensive security measures:
 - **Care Session Name Validation**: Character restrictions (alphanumeric, spaces, hyphens, underscores, apostrophes only)
 - **Security Headers**: X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy, Permissions-Policy, CSP
 - **Data at rest (iOS)**: Tokens in the Keychain (`ThisDeviceOnly`, never synced to iCloud); downloaded documents and exported health profiles written with complete file protection; temporary files swept at launch
-- **Logout Data Cleanup (iOS)**: All in-memory caches, image cache, UserDefaults preferences, and any recordings still waiting to upload are cleared on logout to prevent data leakage on shared devices
+- **Logout Data Cleanup (iOS)**: All in-memory caches, image cache and UserDefaults preferences are cleared on logout to prevent data leakage on shared devices. Recordings still waiting to upload are deleted when the person signs out; an automatic sign-out (inactivity, an expired session, the re-sign-in after a password or email change) keeps them for that person, and they are deleted if someone else signs in. The Use in CarPlay setting is kept: it belongs to the iPhone, so signing in again can't turn CarPlay back on
 - **Build Safety (iOS)**: Release builds crash if `API_BASE_URL` is not configured; the app also stops at launch if a certificate pin is malformed
 
 ### Push Notifications (iOS)
@@ -232,4 +233,4 @@ If you have questions about this security policy or responsible disclosure, plea
 
 ---
 
-**Last Updated**: 2026-11-11
+**Last Updated**: 2026-11-28

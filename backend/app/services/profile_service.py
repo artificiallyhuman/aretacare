@@ -3,13 +3,17 @@ from pydantic import ValidationError
 import logging
 import copy
 import json
+import re
 import uuid
 import time
+import asyncio
+import contextlib
 from types import SimpleNamespace
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from datetime import datetime
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, NamedTuple, Tuple
 
 from ..schemas.profile import PendingChange, ProfileData
 from ..models.profile import Profile
@@ -19,6 +23,7 @@ from ..models.session import Session as UserSession
 from ..models.user import User
 from ..models.session_collaborator import SessionCollaborator
 from ..core.config import settings
+from ..core.database import engine
 from ..config import ai_config
 from .openai_service import guarded_responses_create, wrap_untrusted, _strip_markdown_images
 
@@ -74,6 +79,203 @@ PRIMARY_FIELDS = {
     "caregiving_guidelines": "guideline",
     "important_context": "context",
 }
+
+# How much of the review list a profile update shows the model (newest first kept).
+MAX_PENDING_IN_PROMPT_CHARS = 20_000
+
+
+def _loose(value: Any) -> str:
+    """Text compared loosely: case, spacing and punctuation ignored."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(re.sub(r"[^\w\s]", " ", value).split()).casefold()
+
+
+def _one_edit_apart(a: str, b: str) -> bool:
+    """True when one letter added, dropped or changed turns `a` into `b`."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i + 1:] == b[i + 1:] if len(a) == len(b) else a[i:] == b[i + 1:]
+
+
+def _same_person_name(a: str, b: str) -> bool:
+    """Two loose names for one person, the way a name heard in a Talk call or a recording
+    comes out next to a typed one: one adds a surname ("Priya" / "Priya Shah"), or the first
+    names differ by one letter and the shorter has at least four ("Priya" / "Preya")."""
+    ta, tb = a.split(), b.split()
+    if not ta or not tb:
+        return False
+    short, longer = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    if longer[:len(short)] == short:
+        return True
+    if ta[1:] and tb[1:] and ta[1:] != tb[1:]:
+        return False
+    return min(len(ta[0]), len(tb[0])) >= 4 and _one_edit_apart(ta[0], tb[0])
+
+
+# Lists whose items are named things (a person, a drug, a diagnosis, a substance). The rest
+# (events, and the three preferences lists) are free text and match only word for word.
+NAMED_LISTS = {"caregivers", "providers", "medications", "conditions", "allergies"}
+# A field that tells two people with one name apart when both have it: "Sarah" the daughter
+# and "Sarah" the neighbor, or Dr. Lee in cardiology and Dr. Lee in dermatology.
+_DISTINGUISHING_FIELDS = {"caregivers": "relationship", "providers": "specialty"}
+_PARENTHESES = re.compile(r"\(([^()]*)\)")
+# A strength written into a medication's name ("600 mg", "5/325 mg", "1,000 IU"): a number,
+# then a unit. Only with a unit: a bare number can be part of the name ("Tylenol #3" is not
+# Tylenol). Found by reading the text as tokens (`_strength_spans`), not with one pattern of
+# digit groups and separators: that pattern backtracked, and a long run like "9,9,9,…" took
+# time growing with the square of its length (CodeQL py/polynomial-redos). Names are user
+# input. Every branch here matches as far as it can and never fails partway, so one pass.
+_STRENGTH_UNITS = {"mg", "mcg", "µg", "ug", "g", "ml", "unit", "units", "iu", "meq", "mmol", "%"}
+_TOKENS = re.compile(r"\d[\d.,/]*|[^\W\d_]+|%")
+_THOUSANDS_COMMA = re.compile(r",(?=\d{3}(?!\d))")
+# Words for the pill a medication comes as, not which one it is ("Ibuprofen 600 mg tablet").
+# Release forms (ER, XR, SR, XL, CR, DR, IR) are not here: Metformin ER and Metformin, or
+# Bupropion SR and XL, are different products, and switching between them is common.
+# Inhalers, patches, creams and injections are left out: one drug can be prescribed in two
+# of those.
+_MEDICATION_FORM_WORDS = {"tablet", "tablets", "tab", "tabs", "capsule", "capsules", "cap", "caps", "oral"}
+# Credentials after a provider's name. After a comma all of them count ("Avery Patel, MD,
+# PhD"); without one only those that can't be a surname (Do, Pa and Od can).
+_CREDENTIALS = {"md", "do", "np", "pa", "pa-c", "rn", "aprn", "fnp", "fnp-c", "dnp", "phd", "pharmd",
+                "dds", "dmd", "dpm", "od", "mph", "facs", "facc"}
+_TRAILING_CREDENTIALS = {"md", "np", "rn", "aprn", "fnp", "dnp", "phd", "pharmd", "dds", "dmd", "dpm"}
+
+
+def _strength_spans(text: str) -> List[Tuple[int, int, str]]:
+    """Each strength written in `text`: where it starts and ends, and how it's spelled for
+    comparing (lowercase, no spaces, no thousands commas: "1,000 IU" is "1000iu")."""
+    found: List[Tuple[int, int, str]] = []
+    tokens = list(_TOKENS.finditer(text))
+    for number, unit in zip(tokens, tokens[1:]):
+        digits = number.group()
+        if not digits[0].isdigit() or digits[-1] in ".,/" or any(
+                a in ".,/" and b in ".,/" for a, b in zip(digits, digits[1:])):
+            continue
+        start, end = number.start(), unit.end()
+        if start and (text[start - 1].isalnum() or text[start - 1] in "._"):
+            continue  # part of a word or a longer number: "B12", "v2.5"
+        gap = text[number.end():unit.start()]
+        if gap and not gap.isspace():
+            continue
+        if unit.group().lower() not in _STRENGTH_UNITS:
+            continue
+        if end < len(text) and (text[end].isalnum() or text[end] == "_"):
+            continue
+        found.append((start, end, _THOUSANDS_COMMA.sub("", digits) + unit.group().lower()))
+    return found
+
+
+def _name_key(list_name: str, text: str) -> str:
+    """One name, compared loosely, without what doesn't tell two items apart."""
+    if list_name == "medications":
+        pieces, last = [], 0
+        for start, end, _ in _strength_spans(text):
+            pieces.append(text[last:start])
+            last = end
+        text = " ".join(pieces + [text[last:]])
+    if list_name == "providers" and "," in text:
+        head, tail = text.split(",", 1)
+        tail_words = [w for w in re.split(r"[\s,]+", tail.lower().replace(".", "")) if w]
+        if tail_words and all(w in _CREDENTIALS for w in tail_words):
+            text = head
+    words = _loose(text).split()
+    if list_name == "medications":
+        words = [w for w in words if w not in _MEDICATION_FORM_WORDS]
+    elif list_name == "providers":
+        while words and words[0] in ("dr", "doctor"):
+            words = words[1:]
+        while len(words) > 1 and words[-1] in _TRAILING_CREDENTIALS:
+            words = words[:-1]
+    return " ".join(words)
+
+
+def _strengths(value: Any) -> set:
+    """The strengths written into a medication's name ("100 mcg", "5/325 mg"), spelled one
+    way: lowercase, no spaces, no thousands commas ("1,000 IU" is "1000iu")."""
+    if not isinstance(value, str):
+        return set()
+    return {key for _, _, key in _strength_spans(value)}
+
+
+def _stated_strengths(item: Dict) -> set:
+    """Every strength a medication item states, in its name or its dose."""
+    return _strengths(item.get("name")) | _strengths(item.get("dose"))
+
+
+def _name_details(list_name: str, item: Dict) -> set:
+    """What an item's name says about which thing it is, compared loosely: the name, what's
+    in its parentheses, and for a medication the strengths written into it
+    ("Levothyroxine 100 mcg (Synthroid)" says levothyroxine, synthroid and 100mcg)."""
+    value = item.get(PRIMARY_FIELDS.get(list_name, ""))
+    main, inner = _name_keys(list_name, value)
+    details = ({main} if main else set()) | inner
+    if list_name == "medications":
+        details |= _strengths(value)
+    return details
+
+
+def _all_details(list_name: str, item: Dict) -> set:
+    """What an item says about which thing it is anywhere: its name's details, and for a
+    medication the strength in its dose as well."""
+    details = _name_details(list_name, item)
+    if list_name == "medications":
+        details |= _strengths(item.get("dose"))
+    return details
+
+
+def _richer_name(list_name: str, existing: Dict, new_item: Dict) -> Optional[str]:
+    """`new_item`'s name, when it should replace `existing`'s on a merge: it says something
+    `existing` says nowhere, and everything `existing`'s name says is still said by the
+    new item ("Levothyroxine" → "Levothyroxine 100 mcg", "Insulin" → "Insulin (Lantus)",
+    "Levothyroxine 100 mcg" → "Levothyroxine (Synthroid)" with a 100 mcg dose)."""
+    if list_name not in NAMED_LISTS:
+        return None
+    name = new_item.get(PRIMARY_FIELDS[list_name])
+    if not isinstance(name, str):
+        return None
+    if (_name_details(list_name, existing) <= _all_details(list_name, new_item)
+            and not _name_details(list_name, new_item) <= _all_details(list_name, existing)):
+        return name
+    return None
+
+
+def _name_keys(list_name: str, value: Any) -> Tuple[str, set]:
+    """A name as compared for repeats: the name outside parentheses, and what they hold
+    ("Acetaminophen (Tylenol)" is acetaminophen and {tylenol})."""
+    if not isinstance(value, str):
+        return "", set()
+    inner = {_name_key(list_name, part) for part in _PARENTHESES.findall(value)} - {""}
+    return _name_key(list_name, _PARENTHESES.sub(" ", value)), inner
+
+
+_EMPTY = (None, "", [], {})
+
+
+def _blank(value: Any) -> bool:
+    """A value a suggestion never writes: null, an empty or blank string, an empty list or
+    object. To the AI these mean "unknown"; a suggestion never clears a field (removing an
+    item is a delete). The review screens hide them, so writing one would clear a field
+    without the person seeing it."""
+    return value in _EMPTY or (isinstance(value, str) and not value.strip())
+
+
+class Screened(NamedTuple):
+    """What to do with a new profile suggestion (ProfileService.screen_suggestion)."""
+    action: str                      # "queue" or "skip"
+    change: Optional[Dict] = None    # what to queue (possibly rewritten)
+    replaces: Optional[Dict] = None  # a waiting suggestion it takes the place of
+    reason: Optional[str] = None     # why skipped: "in_profile", "waiting" or "no_change"
+    match: Optional[Dict] = None     # the profile item an add turned out to repeat
+    other_strength: Optional[Dict] = None  # a listed medication this add names at another strength
+    could_be: Optional[List[Dict]] = None  # two or more different items an add could repeat (none chosen)
 
 # Initialize OpenAI client. SDK retries off: one call is one bounded HTTP
 # attempt, so a degraded API can't stretch a request to timeout × 3.
@@ -191,6 +393,48 @@ class ProfileService:
         return profile
 
     @staticmethod
+    @contextlib.asynccontextmanager
+    async def update_lock(session_id: str, wait_seconds: float = 0):
+        """Yields whether this request may update the care session's profile: one update
+        at a time, on every instance. The apps run an update by themselves when the
+        profile is opened with new activity, so two people opening a shared profile at
+        once would both start one. The second waits up to `wait_seconds` for the first
+        to finish; its own update then finds the activity already read and returns the
+        finished profile, suggestions included, with no second model call. (Returning the
+        old profile at once told that app it was up to date, and it never saw the new
+        suggestions until reopened.)
+
+        A session-level advisory lock on its own connection, released afterwards and
+        committed at once so the connection isn't left idle in a transaction through the
+        model call. Tried every second rather than waited on: a blocking lock call would
+        stall the event loop."""
+        key = f"profile_update:{session_id}"
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            conn = engine.connect()
+            try:
+                acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": key}).scalar())
+                conn.commit()
+            except Exception:
+                conn.invalidate()
+                raise
+            if acquired or time.monotonic() >= deadline:
+                break
+            conn.close()
+            await asyncio.sleep(1)
+        try:
+            yield acquired
+        finally:
+            try:
+                if acquired:
+                    conn.execute(text("SELECT pg_advisory_unlock(hashtext(:key))"), {"key": key})
+                    conn.commit()
+                conn.close()
+            except Exception:
+                # Never return a connection that may still hold the lock to the pool.
+                conn.invalidate()
+
+    @staticmethod
     async def update_profile_from_activity(
         db: Session,
         session_id: str,
@@ -201,9 +445,9 @@ class ProfileService:
 
         This method:
         1. Gets new activity since last profile update
-        2. Uses AI to determine additions and changes
-        3. Applies additions directly
-        4. Adds proposed changes to pending_changes for user approval
+        2. With an empty profile, writes one from it directly (no review; `_collapse_repeats`)
+        3. Otherwise asks the AI for changes and queues every one, additions included, in
+           pending_changes for the person to accept or reject (screened for repeats first)
 
         Args:
             db: Database session
@@ -492,6 +736,8 @@ class ProfileService:
             # one request instead of breaking every later read of the profile.
             if not isinstance(profile_data, dict):
                 raise ValueError("AI profile output was not a JSON object")
+            # Written in one go with no review, so the duplicate rule applies here too.
+            ProfileService._collapse_repeats(profile_data)
             try:
                 ProfileData.model_validate(profile_data)
             except ValidationError as e:
@@ -533,10 +779,14 @@ class ProfileService:
             # Format data for the prompt
             existing_profile = json.dumps(profile.profile_data, indent=2)
             new_activity = ProfileService._format_activity_for_prompt(activity)
+            # Suggestions not yet accepted aren't in the profile. Without them the model
+            # suggested the same person again from the next mention (a caregiver added twice).
+            waiting = ProfileService._pending_for_prompt(profile.pending_changes)
 
             # Build the prompt
             user_prompt = ai_config.PROFILE_UPDATE_PROMPT.format(
                 existing_profile=wrap_untrusted(existing_profile, source="existing_profile"),
+                pending_changes=wrap_untrusted(waiting, source="pending_suggestions"),
                 new_activity=wrap_untrusted(new_activity, source="new_activity")
             )
 
@@ -571,7 +821,8 @@ class ProfileService:
             # ALL changes require approval - AI returns unified list of suggested changes.
             # Re-read the list under a row lock: Talk suggestions, the review screen and
             # manual edits rewrite it too, and the model call above can take minutes.
-            db.refresh(profile, attribute_names=["pending_changes"], with_for_update=True)
+            # profile_data is re-read too (never written here), for the duplicate check.
+            db.refresh(profile, attribute_names=["pending_changes", "profile_data"], with_for_update=True)
             pending = list(profile.pending_changes or [])
 
             # Process all suggested changes from AI
@@ -612,13 +863,24 @@ class ProfileService:
                 try:
                     PendingChange.model_validate(change)
                 except ValidationError as e:
+                    # Locations and error types only: the errors' inputs and the change itself
+                    # carry the proposed medications, conditions and people.
                     logger.warning(
                         f"Dropping malformed AI pending change for session {profile.session_id}: "
-                        f"{e.errors()[:3]} in {change!r:.500}"
+                        f"{[(err.get('loc'), err.get('type')) for err in e.errors()[:3]]}"
                     )
                     continue
 
-                pending.append(change)
+                # The prompt says not to repeat what's there or waiting, but nothing made the
+                # model follow it: a repeat becomes an update carrying only what's new, joins
+                # the suggestion already waiting, or is dropped (see screen_suggestion).
+                screened = ProfileService.screen_suggestion(profile.profile_data, pending, change)
+                if screened.action == "skip":
+                    logger.info(f"Skipped a repeated AI suggestion for session {profile.session_id} ({screened.reason})")
+                    continue
+                if screened.replaces is not None:
+                    pending = [c for c in pending if c is not screened.replaces]
+                pending.append(screened.change)
 
             profile.pending_changes = pending
 
@@ -703,7 +965,8 @@ class ProfileService:
             except json.JSONDecodeError:
                 pass
 
-        logger.error(f"Failed to parse JSON from AI response: {text[:500]}")
+        # The length only: the reply is the person's health profile.
+        logger.error(f"Failed to parse JSON from AI response ({len(text or '')} chars)")
         raise ValueError("Could not parse JSON from AI response")
 
     @staticmethod
@@ -776,6 +1039,17 @@ class ProfileService:
                         f"Dropping pending change {change_id} for session {profile.session_id}: "
                         f"it would make the profile invalid {[(err['loc'], err['type']) for err in e.errors()[:3]]}"
                     )
+                    continue
+
+                # Accepting an add of something the profile already has (two suggestions for
+                # one item, or one added since) updates that item instead of adding it again.
+                # "Accept all" used to add a caregiver, and a medication, twice.
+                repeat = ProfileService._accepted_repeat(profile.profile_data, change, value_to_apply)
+                if repeat is not None:
+                    existing, fields = repeat
+                    if fields:
+                        existing.update(fields)
+                        changes_applied += 1
                     continue
 
                 # Apply the change
@@ -856,11 +1130,11 @@ class ProfileService:
                         # "delete"; removing a single field is not something the AI
                         # proposes.
                         for key, value in new_value.items():
-                            if key != "id" and value is not None:
+                            if key != "id" and not _blank(value):
                                 item[key] = value
                         if original_id:
                             item["id"] = original_id
-                    else:
+                    elif not _blank(new_value):
                         field_name = field_path.split(".")[-1]
                         item[field_name] = new_value
                     break
@@ -936,11 +1210,11 @@ class ProfileService:
                 profile_data[section] = {}
             if change_type in ("add", "edit"):
                 if isinstance(new_value, dict):
-                    # Nulls are "unknown", not "clear" — see _apply_list_change.
+                    # Blanks are "unknown", not "clear" — see _blank.
                     profile_data[section].update(
-                        {k: v for k, v in new_value.items() if v is not None}
+                        {k: v for k, v in new_value.items() if not _blank(v)}
                     )
-                else:
+                elif not _blank(new_value):
                     field_name = field_path.split(".")[-1] if field_path else section
                     profile_data[section][field_name] = new_value
             elif change_type == "delete":
@@ -1055,7 +1329,8 @@ class ProfileService:
         For each change:
         - its target item/field no longer exists        -> dropped (nothing left to change)
         - the proposed values already equal the profile -> dropped (the user did it by hand)
-        - an "add" duplicates an item that now exists   -> dropped
+        - an "add" repeats an item that now exists and
+          says nothing that item doesn't               -> dropped
         - otherwise                                     -> kept, with ``old_value`` refreshed
           to the current data so the review diff is truthful
         A change that cannot be interpreted is kept untouched; reconciliation must
@@ -1097,7 +1372,7 @@ class ProfileService:
         """The keys an accepted add/edit would actually write (nulls are placeholders, never writes)."""
         if not isinstance(new_value, dict):
             return {}
-        return {k: v for k, v in new_value.items() if k != "id" and v is not None}
+        return {k: v for k, v in new_value.items() if k != "id" and not _blank(v)}
 
     @staticmethod
     def _same(current: Any, proposed: Any) -> bool:
@@ -1122,15 +1397,14 @@ class ProfileService:
         target = next((i for i in items if item_id and i.get("id") == item_id), None)
 
         if change_type == "add":
-            if isinstance(new_value, dict):
-                proposed_id = new_value.get("id")
-                if proposed_id and any(i.get("id") == proposed_id for i in items):
-                    return None
-                primary = PRIMARY_FIELDS.get(list_name)
-                if primary and new_value.get(primary) is not None and any(
-                    ProfileService._same(i.get(primary), new_value.get(primary)) for i in items
-                ):
-                    return None
+            # Dropped only when the profile now has the same item and the add says nothing
+            # it doesn't. One that still carries something new (a frequency) is kept: accepting
+            # it updates that item (_accepted_repeat). Another strength of a medication isn't
+            # the same item, and a misheard-looking caregiver name never drops one here,
+            # where nobody sees it go.
+            found = ProfileService._matching_item(items, list_name, new_value) if isinstance(new_value, dict) else None
+            if found and found[1] == "same" and not ProfileService._changed_fields(found[0], new_value, list_name):
+                return None
             return change
 
         if target is None:
@@ -1148,7 +1422,7 @@ class ProfileService:
 
         field_name = field_path.split(".")[-1] if field_path else None
         if field_name:
-            if ProfileService._same(target.get(field_name), new_value):
+            if _blank(new_value) or ProfileService._same(target.get(field_name), new_value):
                 return None
             return {**change, "old_value": copy.deepcopy(target.get(field_name))}
         return change
@@ -1176,10 +1450,428 @@ class ProfileService:
             return {**change, "old_value": {k: copy.deepcopy(current.get(k)) for k in proposed}}
 
         if field_name:
-            if ProfileService._same(current.get(field_name), new_value):
+            if _blank(new_value) or ProfileService._same(current.get(field_name), new_value):
                 return None
             return {**change, "old_value": copy.deepcopy(current.get(field_name))}
         return change
+
+    # ------------------------------------------------------------------
+    # Repeated adds: one rule for queuing (AI updates, Talk), accepting and manual edits
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _list_name(change: Dict, new_value: Any = None) -> Optional[str]:
+        """The list an add/edit/delete touches (same routing as _apply_change), or None for
+        the patient object and the two free-text preferences."""
+        section = change.get("section")
+        value = change.get("new_value") if new_value is None else new_value
+        sub_array = ProfileService._resolve_preferences_sub_array(
+            section, change.get("field_path") or "", change.get("change_type"), value)
+        if sub_array:
+            return sub_array
+        if not section or section in ("patient", "preferences"):
+            return None
+        return section
+
+    @staticmethod
+    def _added_item(new_value: Any, list_name: Optional[str]) -> Optional[Dict]:
+        """The item an add would create, unwrapping {"<list_name>": [{...}]} like _apply_change."""
+        if isinstance(new_value, dict) and list_name and isinstance(new_value.get(list_name), list):
+            new_value = new_value[list_name][0] if new_value[list_name] else None
+        return new_value if isinstance(new_value, dict) and new_value else None
+
+    @staticmethod
+    def _items_in(profile_data: Optional[Dict], list_name: str) -> List[Dict]:
+        """The profile's live list (not a copy), or an empty one."""
+        data = profile_data or {}
+        if list_name in PREFERENCES_ARRAY_FIELDS:
+            holder = data.get("preferences")
+            items = holder.get(list_name) if isinstance(holder, dict) else None
+        else:
+            items = data.get(list_name)
+        return items if isinstance(items, list) else []
+
+    @staticmethod
+    def _match_kind(list_name: str, a: Dict, b: Dict, ignore_strength: bool = False) -> Optional[str]:
+        """Whether two items of one list are the same thing.
+
+        "same": the field that names them matches, with case, spacing and punctuation
+        ignored, and for named things also what's in parentheses ("Acetaminophen (Tylenol)"
+        is Tylenol), a strength or pill form in a medication's name ("Ibuprofen 600 mg
+        tablet" is Ibuprofen) and a provider's title and credentials ("Dr. Avery Patel" is
+        "Avery Patel, MD"), but only when one item says everything the other's name says,
+        so merging them loses nothing: "Insulin (Lantus)" and "Insulin (Humalog)", or
+        "Levothyroxine 100 mcg" and "Levothyroxine (Synthroid)", are kept apart. A condition is
+        never matched by what's in another's parentheses, which can be a cause or a site
+        ("Chronic kidney disease (hypertension)" is not hypertension). Two caregivers with
+        different relationships, or providers with different specialties, are two people.
+        Two medications that both state a strength, in the name or the
+        dose, must state the same one (unless `ignore_strength`): someone can take
+        Levothyroxine 100 mcg and 25 mcg, and a changed dose comes as an edit of the listed
+        item. A release form is part of the name (Metformin ER is not Metformin). Events
+        also need dates that don't differ: the same kind of visit on two dates is two events.
+        "variant": a caregiver with the same relationship whose name looks misheard ("Priya"
+        and "Preya", or "Priya Shah"). People only: a drug one letter off can be another drug.
+        None: different things.
+        """
+        primary = PRIMARY_FIELDS.get(list_name)
+        if not primary:
+            return None
+        if list_name in NAMED_LISTS:
+            main_a, inner_a = _name_keys(list_name, a.get(primary))
+            main_b, inner_b = _name_keys(list_name, b.get(primary))
+            if not main_a or not main_b:
+                return None
+            if list_name == "medications" and not ignore_strength:
+                strengths_a, strengths_b = _stated_strengths(a), _stated_strengths(b)
+                if strengths_a and strengths_b and strengths_a != strengths_b:
+                    return None
+            field = _DISTINGUISHING_FIELDS.get(list_name)
+            if field:
+                value_a, value_b = _loose(a.get(field)), _loose(b.get(field))
+                if value_a and value_b and value_a != value_b:
+                    return None
+            # Merging keeps one name, so it must lose nothing: what one name says has to be
+            # said by the other item too. "Levothyroxine 100 mcg" and "Levothyroxine
+            # (Synthroid)" each say something the other doesn't, as do "Insulin (Lantus)" and
+            # "Insulin (Humalog)": both are kept. When in doubt, a duplicate the person can
+            # delete is safer than detail lost.
+            covered = (_name_details(list_name, a) <= _all_details(list_name, b)
+                       or _name_details(list_name, b) <= _all_details(list_name, a))
+            if main_a == main_b:
+                return "same" if covered else None
+            if list_name != "conditions" and (main_a in inner_b or main_b in inner_a):
+                return "same" if covered else None
+            if list_name == "caregivers":
+                relationship = _loose(a.get("relationship"))
+                if relationship and relationship == _loose(b.get("relationship")) and _same_person_name(main_a, main_b):
+                    return "variant"
+            return None
+        text_a = _loose(a.get(primary))
+        if not text_a or text_a != _loose(b.get(primary)):
+            return None
+        if list_name == "events":
+            date_a, date_b = _loose(a.get("date")), _loose(b.get("date"))
+            if date_a and date_b and date_a != date_b:
+                return None
+        return "same"
+
+    @staticmethod
+    def _repeats(items: Any, list_name: str, new_item: Dict) -> List[Tuple[Dict, str]]:
+        """Every item in `items` that `new_item` repeats, and how: the item with its id if
+        there is one, else the "same" matches, else the "variant" ones."""
+        proposed_id = new_item.get("id")
+        same: List[Tuple[Dict, str]] = []
+        variants: List[Tuple[Dict, str]] = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if proposed_id and item.get("id") == proposed_id:
+                return [(item, "same")]
+            kind = ProfileService._match_kind(list_name, item, new_item)
+            if kind == "same":
+                same.append((item, kind))
+            elif kind == "variant":
+                variants.append((item, kind))
+        return same or variants
+
+    @staticmethod
+    def _matching_item(items: Any, list_name: str, new_item: Dict) -> Optional[Tuple[Dict, str]]:
+        """The item in `items` that `new_item` repeats and how ("same" before "variant").
+
+        When it could be two different things ("Levothyroxine, daily" with 100 mcg and
+        25 mcg listed), it matches only one it adds nothing to: picking one would put a
+        detail on a prescription nobody chose. Copies of one thing (a duplicate already in
+        the list) aren't a choice, so the first is used."""
+        found = ProfileService._repeats(items, list_name, new_item)
+        if not found:
+            return None
+        if ProfileService._one_thing(list_name, [item for item, _ in found]):
+            return found[0]
+        return next(((item, kind) for item, kind in found
+                     if not ProfileService._new_in(item, new_item, list_name, kind)), None)
+
+    @staticmethod
+    def _one_thing(list_name: str, items: List[Dict]) -> bool:
+        """Whether `items` are copies of one thing rather than different things."""
+        return all(ProfileService._match_kind(list_name, items[0], other) for other in items[1:])
+
+    @staticmethod
+    def _could_be_several(items: List[Dict], list_name: str, item: Dict) -> bool:
+        """Whether `item` repeats two or more different things among `items` (itself left
+        out): "Insulin" beside "Insulin (Lantus)" and "Insulin (Humalog)"."""
+        found = [other for other, _ in ProfileService._repeats([x for x in items if x is not item], list_name, item)]
+        return len(found) > 1 and not ProfileService._one_thing(list_name, found)
+
+    @staticmethod
+    def _new_in(existing: Dict, new_item: Optional[Dict], list_name: str, kind: str) -> Dict:
+        """What `new_item`, matched to `existing` as `kind`, would add to it. A misheard-looking
+        caregiver name ("variant") only fills gaps."""
+        if kind == "variant":
+            return ProfileService._missing_fields(existing, new_item)
+        return ProfileService._changed_fields(existing, new_item, list_name)
+
+    @staticmethod
+    def _missing_fields(existing: Dict, new_item: Optional[Dict], list_name: Optional[str] = None) -> Dict:
+        """The fields of `new_item` that `existing` has no value for. With a `list_name`, that
+        includes a name that says more (`_richer_name`), carried as the name."""
+        fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
+                  if k != "id" and v not in _EMPTY and existing.get(k) in _EMPTY}
+        if list_name and new_item and (name := _richer_name(list_name, existing, new_item)):
+            fields[PRIMARY_FIELDS[list_name]] = name
+        return fields
+
+    @staticmethod
+    def _changed_fields(existing: Dict, new_item: Optional[Dict], list_name: str) -> Dict:
+        """The fields of `new_item` that say something `existing` doesn't: missing there, or
+        different. The name stays as it is ("Acetaminophen (Tylenol)" doesn't become
+        "Tylenol"), except for a name that says more (`_richer_name`): a listed
+        "Levothyroxine" becomes "Levothyroxine 100 mcg", "Insulin" becomes "Insulin (Lantus)"."""
+        primary = PRIMARY_FIELDS.get(list_name)
+        fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
+                  if k not in ("id", primary) and v not in _EMPTY and not ProfileService._same(existing.get(k), v)}
+        if new_item and (name := _richer_name(list_name, existing, new_item)):
+            fields[primary] = name
+        return fields
+
+    @staticmethod
+    def _listed_at_other_strength(items: Any, new_item: Dict) -> Optional[Dict]:
+        """A listed medication that `new_item` names at another strength (Lisinopril 10 mg,
+        for an add of Lisinopril 20 mg). The add stays its own medication; Talk says so."""
+        for item in items if isinstance(items, list) else []:
+            if (isinstance(item, dict)
+                    and ProfileService._match_kind("medications", item, new_item) is None
+                    and ProfileService._match_kind("medications", item, new_item, ignore_strength=True) == "same"):
+                return item
+        return None
+
+    @staticmethod
+    def _as_edit(change: Dict, existing: Dict, list_name: str, fields: Dict) -> Optional[Dict]:
+        """An add of an item the profile already has, as an edit of that item with `fields`.
+        None when there's nothing to change (or the item has no id to edit by)."""
+        item_id = existing.get("id")
+        if not fields or not item_id:
+            return None
+        in_preferences = list_name in PREFERENCES_ARRAY_FIELDS
+        edit = {
+            **change,
+            "change_type": "edit",
+            "section": "preferences" if in_preferences else list_name,
+            "item_id": item_id,
+            "field_path": f"preferences.{list_name}" if in_preferences else f"{list_name}.{item_id}",
+            "old_value": copy.deepcopy(existing),
+            "new_value": {"id": item_id, **fields},
+        }
+        try:
+            PendingChange.model_validate(edit)
+        except ValidationError:
+            return None
+        return edit
+
+    @staticmethod
+    def _target(change: Dict) -> Optional[Tuple]:
+        """What an edit or delete acts on: one list item, or a field of the patient /
+        preferences object (None for the whole object). None for an add to a list."""
+        list_name = ProfileService._list_name(change)
+        if list_name:
+            item_id = change.get("item_id")
+            return ("item", list_name, item_id) if item_id else None
+        section = change.get("section")
+        field = (change.get("field_path") or "").split(".")[-1]
+        return ("field", section, None if not field or field == section else field)
+
+    @staticmethod
+    def _as_item_edit(change: Dict) -> Dict:
+        """An edit of one field of a list item (field_path "medications.med_123.dose", new
+        value "20 mg") as an edit of the item carrying that field ({"dose": "20 mg"}), the
+        shape every other list edit has. Two edits of one item are merged, and as plain
+        values the later one replaced the earlier, so a waiting dose change vanished under
+        a frequency change. Anything else is returned as it is."""
+        list_name = ProfileService._list_name(change)
+        value = change.get("new_value")
+        item_id = change.get("item_id")
+        parts = (change.get("field_path") or "").split(".")
+        if (change.get("change_type") != "edit" or not list_name or list_name in PREFERENCES_ARRAY_FIELDS
+                or not item_id or isinstance(value, dict) or len(parts) != 3 or parts[:2] != [list_name, item_id]):
+            return change
+        return {**change, "field_path": f"{list_name}.{item_id}", "new_value": {parts[2]: value}}
+
+    @staticmethod
+    def _merged(older: Any, newer: Any) -> Any:
+        """Two proposed values for one target as one: the newer wins, a null in it is "unknown"."""
+        if isinstance(older, dict) and isinstance(newer, dict):
+            return {**older, **{k: v for k, v in newer.items() if not _blank(v)}}
+        return older if _blank(newer) else newer
+
+    @staticmethod
+    def _same_value(a: Any, b: Any) -> bool:
+        if isinstance(a, dict) and isinstance(b, dict):
+            fa, fb = ProfileService._proposed_fields(a), ProfileService._proposed_fields(b)
+            return fa.keys() == fb.keys() and all(ProfileService._same(fa[k], fb[k]) for k in fa)
+        return ProfileService._same(a, b)
+
+    @staticmethod
+    def screen_suggestion(profile_data: Optional[Dict], pending: Optional[List[Dict]], change: Dict) -> Screened:
+        """Decide what a new suggestion adds, given the profile and the suggestions already
+        waiting for review. One rule for every section and every source (AI updates and Talk):
+
+        - An add of something the profile has becomes an edit of that item carrying only
+          what's new (a frequency, a strength it gave nowhere), or is skipped ("in_profile")
+          when nothing is. A misheard caregiver name ("variant") can only fill in what the
+          item lacks.
+        - An add of a medication the profile lists at another strength (name or dose) stays
+          its own medication (`other_strength` names the listed one): people take two
+          strengths at once, and as a dose change "Accept all" would replace a real
+          prescription. A changed dose comes as an edit of the listed item.
+        - An add of something already waiting is merged into that suggestion, which it
+          replaces (new id, so a review screen showing the old one can't accept unseen
+          values), or is skipped ("waiting") when it adds nothing.
+        - An add that could be either of two different items, listed or waiting
+          ("Levothyroxine, daily" with 100 mcg and 25 mcg listed), is queued as it is, with
+          `could_be` naming them (Talk asks the person instead), unless it adds nothing to
+          one of them.
+        - An edit or delete that changes nothing, or targets an item that's gone, is skipped
+          ("no_change"); a second edit of the same item or field is merged into the waiting
+          one, and a second delete is skipped.
+        """
+        pending = [c for c in (pending or []) if isinstance(c, dict) and c is not change]
+        list_name = ProfileService._list_name(change)
+        item = ProfileService._added_item(change.get("new_value"), list_name) if list_name else None
+        if change.get("change_type") == "add" and item:
+            # The profile's items and the adds waiting for review, matched together: an add
+            # that could be a listed item or a waiting one is a choice like any other.
+            listed = ProfileService._items_in(profile_data, list_name)
+            waiting = [(other, ProfileService._added_item(other.get("new_value"), list_name)) for other in pending
+                       if other.get("change_type") == "add" and ProfileService._list_name(other) == list_name]
+            waiting = [(other, value) for other, value in waiting if value]
+            candidates = listed + [value for _, value in waiting]
+            found = ProfileService._matching_item(candidates, list_name, item)
+            if found:
+                existing, kind = found
+                fields = ProfileService._new_in(existing, item, list_name, kind)
+                owner = next((other for other, value in waiting if value is existing), None)
+                if owner is None:
+                    edit = ProfileService._as_edit(change, existing, list_name, fields)
+                    result = ProfileService.screen_suggestion(profile_data, pending, edit) if edit else None
+                    if result is None or result.reason == "no_change":
+                        return Screened("skip", reason="in_profile", match=existing)
+                    return result._replace(match=existing)
+                if not fields:
+                    return Screened("skip", reason="waiting")
+                return Screened("queue", {**change, "new_value": {**copy.deepcopy(existing), **fields}}, replaces=owner)
+            could_be = [value for value, _ in ProfileService._repeats(candidates, list_name, item)]
+            if could_be:
+                return Screened("queue", change, could_be=could_be)
+            other_strength = (ProfileService._listed_at_other_strength(listed, item)
+                              if list_name == "medications" else None)
+            return Screened("queue", change, other_strength=other_strength)
+
+        reconciled = ProfileService._reconcile_one(profile_data or {}, ProfileService._as_item_edit(change))
+        if reconciled is None:
+            return Screened("skip", reason="no_change")
+        target = ProfileService._target(reconciled)
+        is_delete = reconciled.get("change_type") == "delete"
+        for other in pending:
+            if target is None or ProfileService._target(other) != target:
+                continue
+            if (other.get("change_type") == "delete") != is_delete:
+                continue  # an edit and a delete of one item are both the person's to decide
+            if is_delete:
+                return Screened("skip", reason="waiting")
+            waiting = ProfileService._as_item_edit(other).get("new_value")
+            merged = ProfileService._merged(waiting, reconciled.get("new_value"))
+            if ProfileService._same_value(merged, waiting):
+                return Screened("skip", reason="waiting")
+            return Screened("queue", {**reconciled, "new_value": merged}, replaces=other)
+        return Screened("queue", reconciled)
+
+    @staticmethod
+    def _accepted_repeat(profile_data: Optional[Dict], change: Dict, value: Any) -> Optional[Tuple[Dict, Dict]]:
+        """For an add being accepted with `value` that repeats an item the profile has: that
+        live item and the fields to write into it. What the person accepted wins over what
+        the item says ("once daily" accepted over "twice daily"), except that a misheard
+        caregiver name only fills gaps. The name is rewritten only to add a medication
+        strength the item gave nowhere. Another strength isn't a repeat (`_match_kind`), and
+        an add that could be two different items is added as its own (`_matching_item`)."""
+        if change.get("change_type") != "add":
+            return None
+        list_name = ProfileService._list_name(change, value)
+        new_item = ProfileService._added_item(value, list_name)
+        if not list_name or not new_item:
+            return None
+        found = ProfileService._matching_item(ProfileService._items_in(profile_data, list_name), list_name, new_item)
+        if not found:
+            return None
+        existing, kind = found
+        return existing, ProfileService._new_in(existing, new_item, list_name, kind)
+
+    @staticmethod
+    def _collapse_repeats(profile_data: Dict) -> int:
+        """Merge items that repeat an earlier one in the same list, in every list of a profile
+        written in one go (a new or regenerated profile): the first gains what the repeat
+        adds. Nobody reviews this profile, so only a plain repeat is merged: one that names
+        the same thing ("same", never a misheard-looking caregiver name) and disagrees with
+        nothing the first says (a strength or words in parentheses only its name states count
+        as filling a gap). A name that could be any of several different items in the list
+        ("Insulin" beside "Insulin (Lantus)" and "Insulin (Humalog)", in any order) is merged
+        with none of them: it goes only when it says nothing they don't, and a match that
+        says nothing it doesn't goes instead. Anything else stays as its own item, for the
+        person to see. Returns how many were merged."""
+        merged = 0
+        lists = [(name, profile_data.get(name)) for name in PRIMARY_FIELDS if name not in PREFERENCES_ARRAY_FIELDS]
+        preferences = profile_data.get("preferences")
+        if isinstance(preferences, dict):
+            lists += [(name, preferences.get(name)) for name in PREFERENCES_ARRAY_FIELDS]
+        for list_name, items in lists:
+            if not isinstance(items, list):
+                continue
+            # Every item still in the list, kept or not reached yet: whether a name could be
+            # several things depends on the whole reply, not on what came before it.
+            live = [item for item in items if isinstance(item, dict)]
+            kept: List[Any] = []
+            for item in items:
+                found = ProfileService._matching_item(kept, list_name, item) if isinstance(item, dict) else None
+                if found and found[1] == "same":
+                    target = found[0]
+                    if (ProfileService._could_be_several(live, list_name, item)
+                            or ProfileService._could_be_several(live, list_name, target)):
+                        if not ProfileService._new_in(target, item, list_name, "same"):
+                            live = [x for x in live if x is not item]
+                            merged += 1
+                            continue
+                        if not ProfileService._new_in(item, target, list_name, "same"):
+                            kept = [item if x is target else x for x in kept]
+                            live = [x for x in live if x is not target]
+                            merged += 1
+                            continue
+                    else:
+                        missing = ProfileService._missing_fields(target, item, list_name)
+                        if ProfileService._changed_fields(target, item, list_name).keys() <= missing.keys():
+                            target.update(missing)
+                            live = [x for x in live if x is not item]
+                            merged += 1
+                            continue
+                kept.append(item)
+            items[:] = kept
+        return merged
+
+    @staticmethod
+    def _pending_for_prompt(pending: Optional[List[Dict]]) -> str:
+        """The review list as the profile update sees it: what each suggestion would do,
+        newest kept when it's long. Reasoning and old values are left out."""
+        if not pending:
+            return "None."
+        shown: List[Dict] = []
+        size = 0
+        for change in reversed(pending):
+            if not isinstance(change, dict):
+                continue
+            entry = {k: change.get(k) for k in ("change_type", "section", "field_path", "item_id", "new_value")}
+            size += len(json.dumps(entry, default=str))
+            if size > MAX_PENDING_IN_PROMPT_CHARS:
+                break
+            shown.append(entry)
+        return json.dumps(list(reversed(shown)), indent=2, default=str)
 
     @staticmethod
     def check_for_updates(

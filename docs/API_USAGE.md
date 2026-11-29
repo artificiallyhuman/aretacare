@@ -412,7 +412,7 @@ Clients should always send it: without it the server uses its own UTC date.
 ```bash
 GET    /api/profile/{session_id}                        # Get profile
 GET    /api/profile/{session_id}/check                  # Check if AI update available
-POST   /api/profile/{session_id}/update                 # Trigger AI profile update
+POST   /api/profile/{session_id}/update                 # AI profile update (the apps run it when the profile is opened with new activity; one at a time per care session: a second request waits up to 45 s for the first and returns the finished profile, or 409 if it is still running)
 PUT    /api/profile/{session_id}                        # Manual full profile update
 PATCH  /api/profile/{session_id}/section                # Update a single section (see valid sections below)
 GET    /api/profile/{session_id}/pending-changes        # Get pending AI-suggested changes
@@ -423,6 +423,45 @@ GET    /api/profile/{session_id}/export                 # Export as JSON or PDF 
 ```
 
 `/update` and `/regenerate` are limited to 6/minute and 30/hour.
+
+Pending changes never repeat what the profile already has or what is already waiting for
+review, whichever source suggests them (the AI update or Talk). Two list items count as the
+same thing when the field that names them matches with case, spacing and punctuation
+ignored. For caregivers, providers, medications, conditions and allergies, a name in
+parentheses also matches ("Acetaminophen (Tylenol)" = Tylenol; not for conditions, where
+parentheses can name a cause or a site; and only when one item says
+everything the other's name says, so a merge loses nothing: "Levothyroxine 100 mcg" and
+"Levothyroxine (Synthroid)" stay two items), and so does a medication
+with its strength or pill form ("Ibuprofen 600 mg tablet" = Ibuprofen), or a provider with a
+title or credentials ("Dr. Avery Patel" = "Avery Patel, MD"). A release form is part of a
+medication's name (Metformin ER is not Metformin), and two medications that state different
+strengths, in the name or the `dose`, are two medications. Events also need dates that
+don't differ. A caregiver with the same `relationship` whose name adds a surname ("Priya" /
+"Priya Shah") or whose first name is one letter off ("Priya" / "Preya", four letters or
+more) counts as the same person, since names from Talk and recordings are often misheard; such a match only fills in
+what the listed caregiver lacks. No other list allows a spelling difference.
+- A suggested `add` of something already in the profile becomes an `edit` carrying only
+  what's new, or is dropped. A strength, or words in parentheses on the same name, that only
+  the new name states count as new: the `edit` renames the item ("Levothyroxine" →
+  "Levothyroxine 100 mcg", "Insulin" → "Insulin (Lantus)").
+- An `add` of something already waiting is merged into the waiting change, which gets a new
+  `id`, so a review screen can't accept values it didn't show.
+- An `add` that could be either of two different items, listed or waiting ("Levothyroxine"
+  with 100 mcg and 25 mcg listed), is queued as it is unless it adds nothing to one of them.
+  Talk asks the person which one instead.
+- An `edit` or `delete` that changes nothing is dropped, and so is one whose item is gone.
+- A second `edit` of the same item or field is merged into the waiting one, and a second
+  `delete` is dropped.
+
+On `/pending-changes/review`, accepting an `add` that repeats an existing item updates that
+item instead of adding a second one, and the accepted values win (a misheard-looking
+caregiver name only fills gaps).
+
+A new or regenerated profile is written with no review, so only plain repeats within each
+list are merged there: the same name, and nothing that disagrees. A misheard-looking
+caregiver name or a conflicting value stays as its own item for the person to see, and a
+generic name that could be several items ("Insulin" beside "Insulin (Lantus)" and
+"Insulin (Humalog)") is merged with none of them.
 
 `/section` accepts exactly the eight sections the clients edit — `patient` and `preferences`
 (objects), and `caregivers`, `providers`, `conditions`, `medications`, `allergies`, `events`
@@ -468,10 +507,11 @@ exchanges it for OpenAI's answer, and audio then flows directly between the phon
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/talk/status` | `{enabled, has_consent, remaining_seconds_today, max_session_seconds}` |
+| GET | `/talk/status` | `{enabled, has_consent, remaining_seconds_today, max_session_seconds, carplay}`. `carplay: true` means the server applies the driving rules; the CarPlay app won't start a call without it |
 | POST | `/talk/consent` | Record the one-time Talk consent |
-| POST | `/talk/sessions` | Start a call. Body: `{session_id, sdp, user_timezone?, current_time?}` → `201 {talk_id, sdp, max_seconds}` |
+| POST | `/talk/sessions` | Start a call. Body: `{session_id, sdp, user_timezone?, current_time?, surface?, opening?}` → `201 {talk_id, sdp, max_seconds}`. `surface`: `app` (default) or `carplay` (the person is driving: shorter turns, nothing that needs a screen). `opening`: `catch_up`, `visit_prep` or `visit_debrief` (CarPlay's one-tap starts); any other value is a 400 |
 | POST | `/talk/sessions/{talk_id}/end` | End a call (idempotent). Saving continues in the background |
+| POST | `/talk/sessions/{talk_id}/surface` | A call started on the phone moved to the car. Body: `{surface: "carplay"}` (the only value) → `{surface}`. The driving rules apply from the next few seconds; 404 for someone else's call, 409 `TALK_NOT_ACTIVE` once it has ended |
 | GET | `/talk/sessions/{talk_id}` | `{talk_id, status, outcome, audio_recording_id, duration_seconds, journal_entries_created}` |
 
 `status` is `active`, `finalizing`, `completed` or `failed`. `outcome` is `audio` (the

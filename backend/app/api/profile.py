@@ -75,6 +75,10 @@ async def check_profile_status(
     return ProfileService.check_for_updates(db, session_id)
 
 
+# How long an update request waits for one already running on the same care session.
+PROFILE_UPDATE_WAIT_SECONDS = 45
+
+
 @router.post("/{session_id}/update", response_model=ProfileResponse)
 @limiter.limit(RateLimits.AI_HEAVY)
 async def update_profile_from_activity(
@@ -86,9 +90,9 @@ async def update_profile_from_activity(
     """
     Trigger AI update of the profile based on new activity.
 
-    This processes new conversations and journal entries and:
-    - Adds new information directly to the profile
-    - Proposes changes to existing information as pending_changes
+    With no profile yet, writes one from all activity (no review). Otherwise processes new
+    conversations and journal entries since the last update and queues every suggestion,
+    additions included, as pending_changes for the person to accept or reject.
     """
     # Verify user has access to session (owner or collaborator)
     session = db.query(UserSession).filter(UserSession.id == session_id).first()
@@ -99,8 +103,15 @@ async def update_profile_from_activity(
     check_session_access(session, current_user.id, db)
 
     try:
-        profile, updated = await ProfileService.update_profile_from_activity(db, session_id, user_id=current_user.id)
+        # Someone else may be updating it (both opened a shared profile): wait for that
+        # update, then return its result. Kept well inside Cloudflare's ~100 s.
+        async with ProfileService.update_lock(session_id, wait_seconds=PROFILE_UPDATE_WAIT_SECONDS) as acquired:
+            if not acquired:
+                raise HTTPException(status_code=409, detail="This Health Profile is being updated. Try again in a moment.")
+            profile, updated = await ProfileService.update_profile_from_activity(db, session_id, user_id=current_user.id)
         return profile
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to update profile. Please try again.")
 

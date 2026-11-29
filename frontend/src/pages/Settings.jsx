@@ -58,6 +58,7 @@ export default function Settings() {
 
   // Confirmation modals
   const [sessionToDelete, setSessionToDelete] = useState(null);
+  const [deleteSessionNameTyped, setDeleteSessionNameTyped] = useState('');
   const [accountDeleteConfirm, setAccountDeleteConfirm] = useState(false);
 
   // Email preferences (null until loaded; on by default server-side)
@@ -353,11 +354,20 @@ export default function Settings() {
   const handleDeleteSession = (sessionId) => {
     const session = sessions.find(s => s.id === sessionId);
     const stats = sessionStatistics[sessionId];
+    setDeleteSessionNameTyped('');
     setSessionToDelete({ session, stats });
   };
 
+  // The care session's name, typed to confirm which one is deleted. Case and accents
+  // don't matter (the same rule as iOS).
+  const deleteSessionNameMatches = Boolean(
+    sessionToDelete
+    && deleteSessionNameTyped.trim()
+    && deleteSessionNameTyped.trim().localeCompare(sessionToDelete.session.name.trim(), undefined, { sensitivity: 'base' }) === 0
+  );
+
   const confirmDeleteSession = async () => {
-    if (!sessionToDelete) return;
+    if (!sessionToDelete || !deleteSessionNameMatches) return;
 
     const sessionId = sessionToDelete.session.id;
     clearMessages(`session-${sessionId}`);
@@ -1386,7 +1396,7 @@ export default function Settings() {
           <div className="bg-white dark:bg-gray-800 rounded-lg max-w-lg w-full max-h-[90vh] overflow-y-auto">
             <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
               <div className="flex items-center justify-between">
-                <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Delete Session</h2>
+                <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Delete Care Session</h2>
                 <button
                   onClick={() => setSessionToDelete(null)}
                   className="text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
@@ -1420,13 +1430,38 @@ export default function Settings() {
                   This will permanently delete:
                 </p>
                 <ul className="text-sm text-orange-800 dark:text-orange-300 space-y-1.5">
-                  <li>• {sessionToDelete.stats?.conversations || 0} conversations and messages</li>
-                  <li>• {sessionToDelete.stats?.journal_entries || 0} journal entries</li>
-                  <li>• {sessionToDelete.stats?.documents || 0} uploaded documents</li>
-                  <li>• {sessionToDelete.stats?.audio_recordings || 0} audio recordings</li>
-                  <li>• All daily digests</li>
+                  {sessionToDelete.stats ? (
+                    <>
+                      <li>• {sessionToDelete.stats.conversations} conversations and messages</li>
+                      <li>• {sessionToDelete.stats.journal_entries} journal entries</li>
+                      <li>• {sessionToDelete.stats.documents} uploaded documents</li>
+                      <li>• {sessionToDelete.stats.audio_recordings} audio recordings</li>
+                    </>
+                  ) : (
+                    // Counts not loaded yet: a zero here would read as "nothing to lose".
+                    <li>• All conversations, journal entries, documents and audio recordings</li>
+                  )}
+                  <li>• The Health Profile and all daily digests</li>
                 </ul>
               </div>
+
+              {sessionToDelete.session.collaborators?.length > 0 && (
+                <div className="bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800 rounded px-4 py-3">
+                  <p className="text-sm text-orange-900 dark:text-orange-200 mb-2 font-medium">
+                    Shared with:
+                  </p>
+                  <ul className="text-sm text-orange-800 dark:text-orange-300 space-y-1.5">
+                    {sessionToDelete.session.collaborators.map((person) => (
+                      <li key={person.user_id}>• {person.name || person.email}</li>
+                    ))}
+                  </ul>
+                  <p className="text-sm text-orange-900 dark:text-orange-200 mt-2">
+                    {sessionToDelete.session.collaborators.length === 1
+                      ? "They'll lose access to all of it too."
+                      : "They'll all lose access to all of it too."}
+                  </p>
+                </div>
+              )}
 
               <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded px-4 py-3">
                 <p className="text-sm text-red-900 dark:text-red-200 font-bold">
@@ -1435,6 +1470,22 @@ export default function Settings() {
                 <p className="text-sm text-red-800 dark:text-red-300 mt-2">
                   Your account will remain active.
                 </p>
+              </div>
+
+              <div>
+                <label htmlFor="delete-session-name" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  Type <span className="font-semibold text-gray-900 dark:text-white">{sessionToDelete.session.name}</span> to confirm
+                </label>
+                <input
+                  id="delete-session-name"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={deleteSessionNameTyped}
+                  onChange={(e) => setDeleteSessionNameTyped(e.target.value)}
+                  placeholder="Care session name"
+                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                />
               </div>
 
               {errors[`session-${sessionToDelete.session.id}`] && (
@@ -1452,10 +1503,10 @@ export default function Settings() {
                 </button>
                 <button
                   onClick={confirmDeleteSession}
-                  disabled={loading[`session-${sessionToDelete.session.id}`]}
-                  className="flex-1 px-4 py-2 bg-orange-600 dark:bg-orange-700 text-white rounded hover:bg-orange-700 dark:hover:bg-orange-600 disabled:opacity-50 font-medium"
+                  disabled={loading[`session-${sessionToDelete.session.id}`] || !deleteSessionNameMatches}
+                  className="flex-1 px-4 py-2 bg-orange-600 dark:bg-orange-700 text-white rounded hover:bg-orange-700 dark:hover:bg-orange-600 disabled:opacity-50 disabled:cursor-not-allowed font-medium"
                 >
-                  {loading[`session-${sessionToDelete.session.id}`] ? 'Deleting...' : 'Delete Session'}
+                  {loading[`session-${sessionToDelete.session.id}`] ? 'Deleting...' : 'Delete Care Session'}
                 </button>
               </div>
             </div>

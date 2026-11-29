@@ -11,11 +11,29 @@ final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
 
     private(set) var isRecording = false
     private(set) var isPaused = false
+    /// Paused because CarPlay connected (`pauseForCarPlay`). It can still be stopped and
+    /// uploaded; it resumes only once the car has gone.
+    private(set) var isPausedForCarPlay = false
+    /// `pauseForCarPlay` let go of the audio session; `resume` takes it back.
+    private var releasedSessionForCarPlay = false
 
     /// True from a successful `start` until the recording is stopped (paused counts as in
     /// progress). Navigation that would change care session checks it, because a recording
     /// is uploaded to the session it was made in.
     private(set) static var isRecordingInProgress = false
+
+    /// Why `start` returned false, for the recorder screens.
+    static var startFailedMessage: String {
+        if CarPlayConnection.shared.isConnected {
+            return CarPlaySettings.isEnabled
+                ? "Recording isn't available while your iPhone is connected to CarPlay. You can use Talk on the car's screen."
+                : "Recording isn't available while your iPhone is connected to CarPlay."
+        }
+        if TalkViewModel.isCallInProgress || TalkViewModel.isUsingAudioSession {
+            return "A Talk conversation is using the microphone. Try again when it ends."
+        }
+        return "The microphone may be in use by a call or another app. Try again in a moment."
+    }
     /// The recorder capturing now, so signing out can stop it (`stopActiveRecording`).
     private static weak var active: AudioRecorderManager?
     private(set) var elapsedTime: TimeInterval = 0
@@ -49,6 +67,13 @@ final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
     /// Starts recording. Returns false when the microphone couldn't start (a phone call, or
     /// another app holding the input): the caller must say so, not show a running timer.
     func start(maxDuration: TimeInterval, onMaxDuration: @escaping () -> Void) -> Bool {
+        // A Talk call (from CarPlay, say, while the phone's chat is open) holds the microphone,
+        // and Apple's CarPlay rules allow recording only through the car's voice screen.
+        // Callers show `startFailedMessage`. A call that just ended may still be releasing the
+        // audio session (`isUsingAudioSession`): its teardown would deactivate the session
+        // under the new recording.
+        guard !TalkViewModel.isCallInProgress, !TalkViewModel.isUsingAudioSession,
+              !CarPlayConnection.shared.isConnected else { return false }
         self.maxDuration = maxDuration
         self.onMaxDuration = onMaxDuration
 
@@ -108,13 +133,47 @@ final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
         stopTimer()
     }
 
-    /// Stays paused if capture can't restart (the interruption is still holding the input).
-    func resume() {
-        guard audioRecorder?.record() == true else { return }
+    /// Stays paused, and returns false, if capture can't restart: CarPlay is connected or a
+    /// Talk call holds the microphone (the same rule as `start`; callers show
+    /// `startFailedMessage`), or an interruption is still holding the input.
+    @discardableResult
+    func resume() -> Bool {
+        guard !CarPlayConnection.shared.isConnected, !TalkViewModel.isCallInProgress,
+              !TalkViewModel.isUsingAudioSession else { return false }
+        if releasedSessionForCarPlay {
+            try? AudioSessionManager.shared.activateForRecording()
+        }
+        guard audioRecorder?.record() == true else { return false }
+        releasedSessionForCarPlay = false
+        isPausedForCarPlay = false
         isPaused = false
         isRecording = true
         meterTickCount = 0
         startTimer()
+        return true
+    }
+
+    /// CarPlay connected. Apple's CarPlay rules: no recording while CarPlay is active, except
+    /// a voice app's voice screen, because a recording audio session affects the car's own
+    /// microphone use (Siri, phone calls). A recording in progress is paused, not ended (it
+    /// may be a visit), and its audio session released; it can still be stopped and
+    /// uploaded, and resumes once the car has gone.
+    static func pauseForCarPlay() {
+        guard let active, active.audioRecorder != nil else { return }
+        if active.isRecording { active.pause() }
+        active.isPausedForCarPlay = true
+        AudioSessionManager.shared.deactivate()
+        active.releasedSessionForCarPlay = true
+    }
+
+    /// A recording is in progress but paused by `pauseForCarPlay`: it holds no microphone, so
+    /// a Talk call in the car may start. (Changing care session still waits: the recording
+    /// is uploaded to the one it was made in.)
+    static var isHeldForCarPlay: Bool { active?.isPausedForCarPlay == true }
+
+    /// The car went: the recording stays paused until the person resumes it.
+    static func carPlayDisconnected() {
+        active?.isPausedForCarPlay = false
     }
 
     /// Stops recording and waits for the file to be finalized before returning data.
@@ -216,6 +275,8 @@ final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
     /// Bookkeeping for a recording that has ended, however it ended. Also drops the
     /// max-duration callback, which captures the screen that started the recording.
     private func finishRecording() {
+        isPausedForCarPlay = false
+        releasedSessionForCarPlay = false
         Self.isRecordingInProgress = false
         if Self.active === self { Self.active = nil }
         onMaxDuration = nil

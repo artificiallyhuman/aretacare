@@ -17,7 +17,7 @@ const TermsOfService = () => {
           </Link>
           <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 p-6 sm:p-8">
             <h1 className="text-4xl sm:text-5xl font-bold text-gray-900 dark:text-white mb-2">Terms of Service</h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">Last Updated: November 13, 2026</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400">Last Updated: November 28, 2026</p>
           </div>
         </div>
 
@@ -75,9 +75,10 @@ const TermsOfService = () => {
               <ul className="list-disc list-inside space-y-2 text-gray-700 dark:text-gray-300 pl-4">
                 <li><strong>Web application:</strong> Accessible via modern web browsers</li>
                 <li><strong>iOS app:</strong> Requires iOS 17.0 or later. Available for iPhone and iPad.</li>
+                <li><strong>CarPlay:</strong> Talk conversations in a CarPlay-compatible vehicle, from an iPhone with iOS 26.4 or later. Answers are spoken, not shown on the car&apos;s screen. CarPlay is part of the iOS app and is covered by its subscription.</li>
               </ul>
               <p className="text-gray-700 dark:text-gray-300 leading-relaxed text-base">
-                Features and functionality are generally consistent across platforms, though some platform-specific differences may exist (e.g., biometric lock is iOS-only, push notifications are iOS-only). We do not guarantee feature parity across all platforms at all times.
+                Features and functionality are generally consistent across platforms, though some platform-specific differences may exist (e.g., biometric lock, push notifications, Talk and CarPlay are iOS-only). We do not guarantee feature parity across all platforms at all times.
               </p>
               <p className="text-gray-700 dark:text-gray-300 leading-relaxed text-base">
                 Use of the iOS app is also subject to the Apple Media Services Terms and Conditions, including the Licensed Application End User License Agreement (EULA).
@@ -257,7 +258,9 @@ const TermsOfService = () => {
                 <li>Backing up any important information stored in the application</li>
                 <li>Obtaining proper consent before sharing care session data with collaborators (see Section 11)</li>
                 <li>Having the right to add other people's information, such as the medical records of the person you care for</li>
-                <li>Getting permission from anyone else whose voice you record, in an audio recording or a Talk conversation. Some states, including California, Florida, Illinois, and Washington, require the consent of everyone being recorded</li>
+                <li>Getting permission from anyone else whose voice you record, in an audio recording or a Talk conversation, including passengers who can be heard during a Talk conversation in the car. Some states, including California, Florida, Illinois, and Washington, require the consent of everyone being recorded</li>
+                <li>Choosing where you use Talk: answers about the person you care for are spoken aloud, and in CarPlay anyone in the car can hear them. If other people use your car, you can turn off Use in CarPlay in the iOS app (Settings → Security)</li>
+                <li>In CarPlay: using AretaCare only when it is safe and lawful to do so, keeping your attention on driving, and waiting until you are parked to read or review anything in the app. AretaCare does not replace emergency services; in an emergency, call 911</li>
                 <li>On iOS: keeping your device software up to date and not circumventing device security measures (jailbreaking)</li>
                 <li>On iOS: logging out before transferring, selling, or disposing of your device to prevent unauthorized access to your account</li>
               </ul>
@@ -374,7 +377,7 @@ const TermsOfService = () => {
                 </div>
                 <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 border border-gray-200 dark:border-gray-600">
                   <h3 className="font-semibold text-gray-900 dark:text-white mb-2">Apple</h3>
-                  <p className="text-sm text-gray-600 dark:text-gray-300">For App Store subscription payments, iOS push notifications, biometric auth, and Keychain storage</p>
+                  <p className="text-sm text-gray-600 dark:text-gray-300">For App Store subscription payments, iOS push notifications, biometric auth, Keychain storage, and CarPlay (which shows the app on your car&apos;s screen and uses the car&apos;s microphone and speakers)</p>
                 </div>
                 <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 border border-gray-200 dark:border-gray-600">
                   <h3 className="font-semibold text-gray-900 dark:text-white mb-2">RevenueCat</h3>

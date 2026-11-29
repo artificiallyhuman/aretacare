@@ -103,6 +103,11 @@ struct AudioPlayerView: View {
         .task {
             await loadAudio()
         }
+        .onReceive(NotificationCenter.default.publisher(for: TalkViewModel.callDidStartNotification)) { _ in
+            // A Talk call is starting in CarPlay, which leaves this screen up: stop playing,
+            // rather than play on under the call.
+            if isPlaying { togglePlayback() }
+        }
         .onDisappear {
             cleanup()
         }
@@ -181,6 +186,8 @@ struct AudioPlayerView: View {
                 isPlaying: false
             )
         } else {
+            // A Talk call (from CarPlay) holds the audio session; playing would talk over it.
+            guard !TalkViewModel.isUsingAudioSession else { return }
             try? AudioSessionManager.shared.activateForPlayback()
             setupNowPlaying()
             player.rate = playbackRate

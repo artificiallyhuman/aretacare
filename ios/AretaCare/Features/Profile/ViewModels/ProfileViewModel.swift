@@ -13,6 +13,11 @@ final class ProfileViewModel {
     private(set) var newConversationCount = 0
     private(set) var newJournalCount = 0
     private(set) var errorMessage: String?
+    /// The background check for profile suggestions (`checkForUpdatesIfNeeded`): running,
+    /// or failed, when the screen offers Try Again.
+    private(set) var isCheckingForUpdates = false
+    private(set) var updateCheckFailed = false
+    private var updateCheckTask: Task<Void, Never>?
 
     var profileData: ProfileData? {
         profile?.profileData
@@ -247,7 +252,48 @@ final class ProfileViewModel {
         }
     }
 
-    // MARK: - Update Profile (Incremental)
+    // MARK: - Check for Updates (automatic)
+
+    /// Opening the profile with new activity (chats and journal entries since the last
+    /// update) runs the update by itself, and its suggestions join the review list beside
+    /// Talk's. The screen used to show a "New activity available" bar with an Update button
+    /// next to the "pending changes" button: two prompts for one thing, and nothing new
+    /// reached the review list until someone knew to tap Update. Never for an empty
+    /// profile: the first one is built on purpose, from the empty state's button.
+    ///
+    /// Its own task, so the state change doesn't cancel a pull-to-refresh (see the
+    /// pull-to-refresh rule in CLAUDE.md) and leaving the screen doesn't cancel the request.
+    /// No error banner for a check nobody asked for; the screen offers Try Again.
+    func checkForUpdatesIfNeeded(sessionId: String) {
+        guard needsUpdate, !isProfileEmpty, updateCheckTask == nil, !isUpdating, !isRegenerating else { return }
+        updateCheckTask = Task { [weak self] in
+            await self?.runUpdateCheck(sessionId: sessionId)
+        }
+    }
+
+    private func runUpdateCheck(sessionId: String) async {
+        isCheckingForUpdates = true
+        updateCheckFailed = false
+        defer {
+            isCheckingForUpdates = false
+            updateCheckTask = nil
+        }
+        do {
+            let response: ProfileResponse = try await APIClient.shared.post(
+                APIEndpoints.Profile.update(sessionId)
+            )
+            profile = response
+            pendingChanges = response.pendingChanges ?? []
+            needsUpdate = false
+            newActivityCount = 0
+            newConversationCount = 0
+            newJournalCount = 0
+        } catch {
+            updateCheckFailed = true
+        }
+    }
+
+    // MARK: - Update Profile (the first one, from the empty state)
 
     func updateProfile(sessionId: String) async {
         isUpdating = true

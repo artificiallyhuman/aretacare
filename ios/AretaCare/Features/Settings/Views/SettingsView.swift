@@ -6,6 +6,8 @@ struct SettingsView: View {
 
     @Environment(\.openURL) private var openURL
     @AppStorage("biometricLockEnabled") private var biometricLockEnabled = false
+    /// "Use in CarPlay" (`CarPlaySettings`): this iPhone's setting, kept through sign-out.
+    @AppStorage(CarPlaySettings.enabledKey) private var carPlayEnabled = true
     @State private var showChangeName = false
     @State private var showChangeEmail = false
     @State private var showChangePassword = false
@@ -145,16 +147,14 @@ struct SettingsView: View {
             // Product update emails. Off = unsubscribed from admin campaign emails
             // (same flag an emailed unsubscribe link sets); transactional email is
             // unaffected. Disabled until the preference has loaded.
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(isOn: productUpdateEmailsBinding) {
-                    Label("Receive updates", systemImage: "megaphone")
-                }
-                .disabled(viewModel.productUpdateEmails == nil)
-                Text("Occasional emails about new features. Doesn't affect account or security emails.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 36)
+            Toggle(isOn: productUpdateEmailsBinding) {
+                CaptionedToggleLabel(
+                    title: "Receive updates",
+                    systemImage: "megaphone",
+                    caption: "Occasional emails about new features. Doesn't affect account or security emails."
+                )
             }
+            .disabled(viewModel.productUpdateEmails == nil)
         }
     }
 
@@ -178,16 +178,26 @@ struct SettingsView: View {
             }
 
             if BiometricManager.shared.isAvailable {
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(isOn: $biometricLockEnabled) {
-                        Label(biometricLockLabel, systemImage: biometricLockIcon)
-                    }
-                    if biometricLockEnabled {
-                        Text("Disables automatic logout after inactivity.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 36)
-                    }
+                Toggle(isOn: $biometricLockEnabled) {
+                    CaptionedToggleLabel(
+                        title: biometricLockLabel,
+                        systemImage: biometricLockIcon,
+                        caption: biometricLockEnabled ? "Disables automatic logout after inactivity." : nil
+                    )
+                }
+            }
+
+            // The CarPlay app exists from iOS 26.4 (the voice-based conversational category).
+            if #available(iOS 26.4, *) {
+                Toggle(isOn: $carPlayEnabled) {
+                    CaptionedToggleLabel(
+                        title: "Use in CarPlay",
+                        systemImage: "car",
+                        caption: carPlayCaption
+                    )
+                }
+                .onChange(of: carPlayEnabled) {
+                    NotificationCenter.default.post(name: CarPlaySettings.didChangeNotification, object: nil)
                 }
             }
 
@@ -217,6 +227,19 @@ struct SettingsView: View {
                 Text("This will log you out of all devices and sessions, including this one.")
             }
         }
+    }
+
+    /// CarPlay works while the phone is locked, and AretaCare's own Face ID lock covers only
+    /// the phone's screen, so the caption says who can use it in the car.
+    private var carPlayCaption: String {
+        guard carPlayEnabled else { return "The car's screen says AretaCare is turned off." }
+        let appLock: String
+        switch BiometricManager.shared.biometricType {
+        case .faceID: appLock = " or AretaCare's Face ID lock is on"
+        case .touchID: appLock = " or AretaCare's Touch ID lock is on"
+        case .none: appLock = ""
+        }
+        return "Anyone in the car can talk with AretaCare about your care sessions, even while your iPhone is locked\(appLock)."
     }
 
     private var biometricLockLabel: String {
@@ -566,6 +589,31 @@ struct SettingsView: View {
         .background(Color.green.opacity(0.9))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .padding(.horizontal)
+    }
+}
+
+/// A toggle row's label with an optional caption under the title. The caption is part of
+/// the label, so it starts where the title starts at every text size and wraps before the
+/// switch (a caption placed under the whole Toggle ran beneath the switch, and a fixed
+/// indent drifted from the title as the icon grew with Dynamic Type).
+private struct CaptionedToggleLabel: View {
+    let title: String
+    let systemImage: String
+    let caption: String?
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let caption {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: systemImage)
+        }
     }
 }
 

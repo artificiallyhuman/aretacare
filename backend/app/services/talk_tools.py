@@ -22,6 +22,7 @@ can talk a model into calling a tool.
 import importlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -78,10 +79,17 @@ class ToolContext:
     # The caller's local date: the default for a proposed entry or digest. The server's
     # own date is UTC, which in a US evening is already tomorrow.
     user_today: Optional[date] = None
+    # TalkSurface value. "carplay": the person is driving, so replies that would send them
+    # to a screen say it will be in the app for later instead.
+    surface: str = "app"
 
     @property
     def today(self) -> date:
         return self.user_today or date.today()
+
+    @property
+    def driving(self) -> bool:
+        return self.surface == "carplay"
 
 
 def local_date(user_timezone: Optional[str], at: Optional[datetime] = None) -> date:
@@ -181,12 +189,22 @@ async def _get_health_profile(ctx: ToolContext, args: dict) -> str:
         (d for d in (profile.last_ai_update, profile.last_user_update, profile.created_at) if d),
         default=None,
     )
-    pending = len(profile.pending_changes or [])
+    pending = profile.pending_changes or []
     header = (
         f"Health Profile (a snapshot, last refreshed {refreshed.date().isoformat() if refreshed else 'unknown'}; "
-        f"{pending} suggested change(s) waiting for review). Item ids are for suggest_profile_change.\n"
+        f"{len(pending)} suggested change(s) waiting for review). Item ids are for suggest_profile_change.\n"
     )
-    return header + _records(json.dumps(profile.profile_data, ensure_ascii=False, default=str))
+    output = header + _records(json.dumps(profile.profile_data, ensure_ascii=False, default=str))
+    if pending:
+        # Listed so a voice suggestion doesn't repeat one already waiting (a count alone
+        # didn't say what was there, and the same caregiver was suggested twice).
+        from app.services.profile_service import ProfileService
+        output += (
+            "\nSuggestions waiting for review. They are NOT in the profile until the person accepts "
+            "them; don't suggest them again:\n"
+            + _records(ProfileService._pending_for_prompt(pending), "pending_suggestions")
+        )
+    return output
 
 
 async def _search_journal(ctx: ToolContext, args: dict) -> str:
@@ -571,6 +589,9 @@ async def _apply_action(ctx: ToolContext, kind: str, params: dict) -> str:
             raise ToolError(detail)
         if created:
             DailyPlanService.notify_digest_ready(ctx.db, ctx.session_id, exclude_user_id=ctx.user_id)
+        if ctx.driving:
+            return (f"The Daily Digest for {plan.date.isoformat()} is saved in the app. "
+                    "get_daily_digest can read it if the person wants to hear it.")
         return f"The Daily Digest for {plan.date.isoformat()} is in the Digest tab."
 
     raise ToolError("Unknown action.")
@@ -605,6 +626,9 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
     if section in PROFILE_PREFERENCE_TEXT:
         # A single free-text field on the preferences object.
         if change_type == "delete":
+            if ctx.driving:
+                raise ToolError(f"Clearing {section} can't be done by voice. Tell the person they can "
+                                "do it in the Health Profile when they're parked.")
             raise ToolError(f"To clear {section}, the person should edit it in the Health Profile screen.")
         if not isinstance(new_value, str) or not new_value.strip():
             raise ToolError(f"'new_value' must be the new text for {section}.")
@@ -650,6 +674,50 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
         "reasoning": f"Requested in a Talk conversation: {reasoning}",
     }
     PendingChange.model_validate(change)  # a malformed row would break every profile read
+
+    # The same rule as AI updates (ProfileService.screen_suggestion): a repeat of what's in
+    # the profile or already waiting becomes an update carrying only what's new, joins the
+    # waiting suggestion, or is refused. A misheard-looking caregiver name counts as a repeat;
+    # a medication with another strength (in its name or dose) or release form (ER, XL…)
+    # doesn't, and the model is told which listed one it sits beside. The same caregiver was
+    # suggested twice and accepted twice (Nov 27, 2026).
+    pending = list(profile.pending_changes or [])
+    where = "in the app for when they're parked." if ctx.driving else "in the Health Profile screen."
+    screened = ProfileService.screen_suggestion(data, pending, change)
+    def safe_id(item: Optional[Dict]) -> Optional[str]:
+        item_id = (item or {}).get("id")
+        return item_id if isinstance(item_id, str) and re.fullmatch(r"[\w-]{1,64}", item_id) else None
+
+    def item_ref(item: Optional[Dict]) -> str:
+        return f" (item id {safe_id(item)})" if safe_id(item) else ""
+
+    if screened.action == "skip":
+        if screened.reason == "in_profile":
+            ref = item_ref(screened.match)
+            raise ToolError(f"That is already in the Health Profile{ref}, with nothing new to add. "
+                            "Tell the person it's already there; don't suggest it again.")
+        if screened.reason == "waiting":
+            raise ToolError("A suggestion for that is already waiting for review, with nothing new to add. "
+                            "Don't suggest it again: tell the person it is already waiting " + where)
+        raise ToolError("The Health Profile already says that, so there is nothing to suggest. Tell the person.")
+    if screened.could_be:
+        # Talk can ask; an AI update can't, so there the add is queued as it is.
+        ids = ", ".join(i for i in map(safe_id, screened.could_be) if i)
+        listed = f" (item ids {ids})" if ids else ""
+        raise ToolError(f"That could be more than one item in the Health Profile or waiting for review{listed}, "
+                        "and nothing in it says which. Ask the person which one they mean (for a medication, its "
+                        "strength), then suggest an edit of that item, or include what tells this one apart.")
+    change = screened.change
+    note = ""
+    if screened.replaces is not None:
+        note = "A suggestion for this was already waiting; that suggestion now includes it. "
+    elif screened.match is not None:
+        note = "It is already in the Health Profile, so this was suggested as an update to that item. "
+    elif screened.other_strength is not None:
+        note = (f"The Health Profile also lists this medication at another strength{item_ref(screened.other_strength)}, "
+                "so this was suggested as a separate medication, not a dose change. Tell the person both "
+                "strengths will be listed. If the new one replaces that one, also suggest deleting that item. ")
+
     # The change's shape is fine; now its values. `new_value` is free-form, and accepting
     # e.g. an integer age would store a profile that no longer validates on read.
     try:
@@ -661,18 +729,25 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
         # api/talk.py rolls back on ToolError, which also releases the row lock.
         raise ToolError(f"'new_value' doesn't fit the Health Profile ({problems}). Fix it and try again.")
 
-    pending = list(profile.pending_changes or [])
-    if len(pending) >= MAX_PENDING_PROFILE_CHANGES:
+    if screened.replaces is not None:
+        pending = [c for c in pending if c is not screened.replaces]
+    elif len(pending) >= MAX_PENDING_PROFILE_CHANGES:
         raise ToolError(
             "There are already many Health Profile suggestions waiting for review. "
-            "Ask the person to review them in the Health Profile screen first."
+            + ("Tell the person to review them in the app when they're parked, before adding more."
+               if ctx.driving else "Ask the person to review them in the Health Profile screen first.")
         )
     pending.append(change)
     profile.pending_changes = pending
     flag_modified(profile, "pending_changes")
     ctx.db.commit()
+    if ctx.driving:
+        return (
+            note + "Suggestion added. It has NOT changed the Health Profile: tell the person it is waiting "
+            "in the app for them to accept or reject when they're parked."
+        )
     return (
-        "Suggestion added. It has NOT changed the Health Profile: tell the person it is waiting "
+        note + "Suggestion added. It has NOT changed the Health Profile: tell the person it is waiting "
         "in the Health Profile screen for them to accept or reject."
     )
 
@@ -780,9 +855,11 @@ TOOLS: Dict[str, tuple] = {
         _schema({"action_id": {"type": "string"}}, ["action_id"]), _cancel_action, False,
     ),
     "suggest_profile_change": (
-        "Queue a Health Profile change for the person to review on screen. It is never applied directly. "
-        "For edit/delete of a list item give the item's id from get_health_profile. new_value is an object "
-        "of fields (or text for emergency_instructions / additional_notes).",
+        "Queue a Health Profile change for the person to review later in the app. It is never applied directly. "
+        "For edit/delete of a list item give the item's id from get_health_profile. A changed dose of a listed "
+        "medication is an edit of that item; add a medication only when it isn't listed, or for another "
+        "strength taken alongside a listed one. new_value is an object of fields (or text for "
+        "emergency_instructions / additional_notes).",
         _schema(
             {"section": {"type": "string", "enum": list(PROFILE_SECTIONS)},
              "change_type": {"type": "string", "enum": ["add", "edit", "delete"]},

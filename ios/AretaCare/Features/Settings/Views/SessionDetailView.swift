@@ -12,6 +12,8 @@ struct SessionDetailView: View {
     @State private var showColorPicker = false
     @State private var showCollaboration = false
     @State private var showDeleteConfirmation = false
+    /// Set by the delete sheet's confirm; the delete runs once the sheet has closed.
+    @State private var deleteConfirmed = false
     @State private var showLeaveConfirmation = false
     @State private var saveHapticTrigger = 0
     // Covers both destructive paths — deleting (owner) and leaving (collaborator) — so
@@ -143,29 +145,13 @@ struct SessionDetailView: View {
                     if isOwner {
                         Button(role: .destructive) {
                             showDeleteConfirmation = true
+                            // The counts on this screen may be from when it opened.
+                            Task { await viewModel.fetchStatistics(sessionId: sessionId) }
                         } label: {
                             HStack {
                                 Label("Delete Care Session", systemImage: "trash")
                                 Spacer()
                             }
-                        }
-                        .confirmationDialog("Delete Care Session", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) {
-                                Task {
-                                    processingMessage = "Deleting care session…"
-                                    isProcessing = true
-                                    if await viewModel.deleteSession(id: sessionId) {
-                                        // Leave the overlay up through the pop so the
-                                        // empty state never shows.
-                                        dismiss()
-                                    } else {
-                                        isProcessing = false
-                                    }
-                                }
-                            }
-                            Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("Delete \"\(session.name)\"? All conversations, journal entries, documents, and recordings in this care session will be permanently deleted.")
                         }
                     } else {
                         // Collaborators can't delete someone else's care session, but they
@@ -197,7 +183,9 @@ struct SessionDetailView: View {
                     }
                 } footer: {
                     Text(isOwner
-                         ? "Permanently deletes all conversations, journal entries, documents, and recordings in this care session."
+                         ? (session.collaborators.isEmpty
+                            ? "Permanently deletes everything in this care session."
+                            : "Permanently deletes everything in this care session, for everyone it's shared with.")
                          : "Removes your access to this care session. Only \(session.ownerName) can delete it.")
                 }
             }
@@ -223,6 +211,11 @@ struct SessionDetailView: View {
             .sheet(isPresented: $showColorPicker) {
                 SessionColorPickerView(session: session, viewModel: viewModel)
             }
+            .sheet(isPresented: $showDeleteConfirmation, onDismiss: deleteIfConfirmed) {
+                DeleteCareSessionSheet(session: session, statistics: viewModel.sessionStatistics[sessionId]) {
+                    deleteConfirmed = true
+                }
+            }
             .sheet(isPresented: $showCollaboration) {
                 NavigationStack {
                     CollaborationView(session: session)
@@ -244,6 +237,22 @@ struct SessionDetailView: View {
     }
 
     // MARK: - Helpers
+
+    /// Runs after the delete sheet has closed, so the overlay and the pop aren't under it.
+    private func deleteIfConfirmed() {
+        guard deleteConfirmed else { return }
+        deleteConfirmed = false
+        Task {
+            processingMessage = "Deleting care session…"
+            isProcessing = true
+            if await viewModel.deleteSession(id: sessionId) {
+                // Leave the overlay up through the pop so the empty state never shows.
+                dismiss()
+            } else {
+                isProcessing = false
+            }
+        }
+    }
 
     private func swatchColor(for session: SessionResponse) -> Color {
         if let colorKey = session.colorKey,

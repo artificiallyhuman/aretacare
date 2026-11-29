@@ -9,7 +9,7 @@
 - **Render Account** (for production): https://render.com/
 
 ### iOS Development (optional)
-- **Xcode 16+** with iOS 17+ SDK
+- **Xcode 26.4+** (the CarPlay code needs the iOS 26.4 SDK; the app itself runs on iOS 17+)
 - **XcodeGen**: `brew install xcodegen`
 
 ## Quick Start
@@ -77,7 +77,7 @@ Configure `ios/AretaCare/Configuration/Debug.xcconfig`:
 API_BASE_URL = http://localhost:8000/api
 ```
 
-Build and run on iOS Simulator (requires Xcode 16+, iOS 17+ target). The Simulator works
+Build and run on iOS Simulator (requires Xcode 26.4+, iOS 17+ target). The Simulator works
 without `Secrets.xcconfig`.
 
 **Device and App Store builds additionally need `Secrets.xcconfig`** (gitignored):
@@ -88,10 +88,17 @@ cp Secrets.xcconfig.template Secrets.xcconfig
 Then set `DEVELOPMENT_TEAM` to your Apple Team ID and `REVENUECAT_API_KEY` to your RevenueCat
 API key. Without these the project builds for Simulator but cannot sign for a device.
 
+Both entitlements files include CarPlay's voice-based conversational entitlement
+(`com.apple.developer.carplay-voice-based-conversation`). It is a managed capability: enable
+it on the App ID in Certificates, Identifiers & Profiles (Apple has to approve it for the
+team first). Automatic signing then puts it in new profiles; a profile made before that
+lacks the key and the build fails to sign.
+
 **SPM Dependencies** (resolved automatically on first build):
 - `KeychainAccess` >= 4.2.2 — secure token storage
 - `MarkdownUI` >= 2.4.0 — markdown rendering
 - `RevenueCat` >= 5.27.1 — subscriptions and paywall (iOS requires a subscription)
+- `WebRTC` 156.0.0 (stasel/WebRTC, exact version) — Talk's audio connection
 - `sentry-cocoa` — crash reporting; skipped at runtime when no DSN is configured
 
 ## AWS S3 Setup
@@ -221,11 +228,12 @@ New journal entries are automatically embedded on creation. The backfill is only
 7. Audio: record, verify transcription, play back from message bubble
 8. Audio recordings: upload from Audio tab, verify journal synthesis triggers, edit category/summary
 9. Daily digest: open Digest tab, verify markdown rendering; with a digest due (after 2 AM local time), verify one is generated shortly after the care session loads
-10. Settings: rename care session, change color, care session statistics display, collaboration (share/revoke/invite)
+10. Settings: rename care session, change color, care session statistics display, collaboration (share/revoke/invite); delete a care session (the sheet lists counts and who it's shared with, and Delete stays off until the name is typed)
 11. Logout: verify push token unregistered before auth cleared (check backend logs)
 12. Release build: verify `aps-environment: production` in entitlements, verify crash without `API_BASE_URL`
 13. Talk (backend needs `TALK_ENABLED=TRUE`): first use shows the consent sheet, then the microphone prompt; ask about something in the Health Profile and something only in an old journal entry; dictate a journal entry and confirm it; ask to change a medication and find it under pending changes in Health Profile; interrupt the assistant mid-sentence; mute, talk (the assistant should not hear it), unmute; end the call and check that the summary card appears in Chat within a few seconds as "Saving…" and then fills in, and check the summary, the recording (both voices) and transcript in Audio Recordings, and the journal entries
 14. Talk edge cases: airplane mode mid-call, an incoming phone call, locking the screen, a Bluetooth headset, AirPods stem press to mute and unmute (iOS plays its tone and the Mute button follows), speakerphone (no echo), Reduce Motion, largest Dynamic Type, VoiceOver
+15. CarPlay (iOS 26.4+, a device signed with the CarPlay entitlement, in a car or Xcode's CarPlay Simulator; finish one Talk call on the iPhone first): each of the four starts (Catch me up, Before a visit and After a visit speak first); the care session button switches care sessions and the phone follows; the people icon lists who can see a shared care session; Mute, Unmute and End; Done ends the call; a call started on the iPhone moves to the car with Mute and End; a recording on the iPhone pauses when the car connects; the iPhone locked; signed out and no care session (an alert, no request to pick up the phone); Settings → Security → Use in CarPlay off (the car says CarPlay is off and starts nothing)
 
 ### iOS Pre-Deploy
 - Replace `TEAMID` in `frontend/public/.well-known/apple-app-site-association` with your actual Apple Team ID

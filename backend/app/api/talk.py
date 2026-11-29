@@ -9,7 +9,7 @@ Two audiences share this router:
 """
 import logging
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -92,6 +92,9 @@ async def talk_status(current_user: User = Depends(get_current_user), db: DBSess
         "has_consent": _has_talk_consent(db, current_user.id),
         "remaining_seconds_today": remaining,
         "max_session_seconds": settings.TALK_MAX_SESSION_SECONDS,
+        # This server applies the driving rules to CarPlay calls (`surface`). A CarPlay build
+        # won't start a call without it, so it never gets the phone prompt from an older server.
+        "carplay": True,
     }
 
 
@@ -118,6 +121,10 @@ class TalkStartRequest(BaseModel):
     sdp: str
     user_timezone: Optional[str] = Field(None, max_length=64)
     current_time: Optional[str] = Field(None, max_length=64)
+    # Enums only: each selects fixed instruction text (ai_config), so nothing the client
+    # sends becomes part of the model's rules. Older apps send neither.
+    surface: Literal["app", "carplay"] = "app"
+    opening: Optional[Literal["catch_up", "visit_prep", "visit_debrief"]] = None
 
 
 def _recording_name(user_timezone: Optional[str]) -> str:
@@ -180,13 +187,13 @@ async def start_talk_session(
 
     input_items = talk_service.build_session_input(
         db, session_id, user_name=user_name, session_name=session_name,
-        user_timezone=body.user_timezone, current_time=body.current_time,
+        user_timezone=body.user_timezone, current_time=body.current_time, opening=body.opening,
     )
     mcp_token, token_hash = talk_service.new_mcp_token()
     talk = TalkSession(
         session_id=session_id, user_id=user_id, max_seconds=max_seconds,
         mcp_token_hash=token_hash, recording_name=_recording_name(body.user_timezone),
-        user_timezone=sanitize_user_timezone(body.user_timezone),
+        user_timezone=sanitize_user_timezone(body.user_timezone), surface=body.surface,
     )
     db.add(talk)
     try:
@@ -203,6 +210,7 @@ async def start_talk_session(
     config = talk_service.build_session_config(
         mcp_token=mcp_token, input_items=input_items,
         user_timezone=body.user_timezone, current_time=body.current_time,
+        surface=body.surface, opening=body.opening,
     )
     try:
         openai_session_id, sdp_answer = await talk_service.create_live_session(body.sdp, config)
@@ -216,7 +224,8 @@ async def start_talk_session(
         {"openai_session_id": openai_session_id, "heartbeat_at": datetime.utcnow()}, synchronize_session=False
     )
     db.commit()
-    talk_service.start_sideband(talk_id, openai_session_id, max_seconds)
+    talk_service.start_sideband(talk_id, openai_session_id, max_seconds, opening=body.opening, surface=body.surface)
+    logger.info(f"Talk {talk_id}: started from {body.surface}" + (f" ({body.opening})" if body.opening else ""))
     return {"talk_id": talk_id, "sdp": sdp_answer, "max_seconds": max_seconds}
 
 
@@ -238,6 +247,34 @@ async def end_talk_session(
         await talk_service.resume_interrupted_save(talk_id)
         talk = _load_own_talk(db, talk_id, current_user)
     return _talk_response(talk)
+
+
+class TalkSurfaceRequest(BaseModel):
+    # An enum, like the start request's: it selects fixed text, never carries any.
+    surface: Literal["carplay"]
+
+
+@router.post("/sessions/{talk_id}/surface")
+async def move_talk_session(
+    talk_id: str, body: TalkSurfaceRequest,
+    current_user: User = Depends(get_current_user), db: DBSession = Depends(get_db),
+):
+    """A call started on the phone has moved to the car (CarPlay connected during it): the
+    driving rules apply from now on. Tool replies read the row's surface on every call, and
+    the call's sideband (on whichever instance holds it) sees the change at its next flush
+    and adds the rules to the voice model. Only toward the car: a call that leaves the car
+    keeps them, which is harmless. The delegated model keeps its start-time instructions;
+    the voice model relays its answers under the driving rules."""
+    talk = _load_own_talk(db, talk_id, current_user)
+    if talk.status != TalkStatus.ACTIVE.value:
+        raise _error(409, "TALK_NOT_ACTIVE", "This Talk conversation has ended.")
+    if talk.surface != body.surface:
+        db.query(TalkSession).filter(
+            TalkSession.id == talk_id, TalkSession.status == TalkStatus.ACTIVE.value,
+        ).update({"surface": body.surface}, synchronize_session=False)
+        db.commit()
+        logger.info(f"Talk {talk_id}: moved to {body.surface}")
+    return {"surface": body.surface}
 
 
 @router.get("/sessions/{talk_id}")
@@ -298,7 +335,7 @@ async def _call_tool(db: DBSession, talk: TalkSession, params: Any) -> dict:
         return text_result("Malformed tool call.", True)
     name = params["name"]
     talk_id, session_id, user_id = talk.id, talk.session_id, talk.user_id
-    user_timezone = talk.user_timezone
+    user_timezone, surface = talk.user_timezone, talk.surface
 
     # Access can be revoked mid-call (collaborator removed, account deactivated).
     user = db.query(User).filter(User.id == user_id).first()
@@ -325,7 +362,7 @@ async def _call_tool(db: DBSession, talk: TalkSession, params: Any) -> dict:
 
     ctx = talk_tools.ToolContext(
         db=db, talk_id=talk_id, session_id=session_id, user_id=user_id,
-        user_today=talk_tools.local_date(user_timezone),
+        user_today=talk_tools.local_date(user_timezone), surface=surface or "app",
     )
     try:
         output = await talk_tools.call_tool(ctx, name, params.get("arguments"))

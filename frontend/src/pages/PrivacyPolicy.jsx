@@ -17,7 +17,7 @@ const PrivacyPolicy = () => {
           </Link>
           <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 p-6 sm:p-8">
             <h1 className="text-4xl sm:text-5xl font-bold text-gray-900 dark:text-white mb-2">Privacy Policy</h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">Last Updated: November 20, 2026</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400">Last Updated: November 28, 2026</p>
           </div>
         </div>
 
@@ -160,6 +160,7 @@ const PrivacyPolicy = () => {
                 </p>
                 <ul className="list-disc list-inside space-y-2 text-gray-700 dark:text-gray-300 pl-4">
                   <li><strong>Microphone:</strong> Used to record voice memos for your health journal, and for Talk voice conversations. Voice memos are recorded locally and uploaded to our servers for transcription. During a Talk conversation your voice is streamed live to OpenAI so the assistant can listen and respond, and both sides of the conversation are recorded by our servers and saved to the care session's audio recordings.</li>
+                  <li><strong>CarPlay (iOS 26.4 or later):</strong> Talk can run through your car's microphone and speakers, with the same handling as Talk on the iPhone. Answers are spoken aloud, so anyone in the car can hear them. The car's screen shows only button labels, care session names and the names of the people a care session is shared with, never conversation content. CarPlay works while your iPhone is locked, including when the app's Face ID or Touch ID lock is on; you can turn it off with Use in CarPlay in the app's Settings → Security.</li>
                   <li><strong>Camera:</strong> Used to capture photos of medical documents for upload. Photos are not stored locally after upload.</li>
                   <li><strong>Photo Library:</strong> Used to select existing photos of medical documents for upload.</li>
                   <li><strong>Face ID / Touch ID:</strong> Used for optional biometric app lock. Biometric data never leaves your device.</li>
@@ -177,7 +178,8 @@ const PrivacyPolicy = () => {
                   <li><strong>Biometric authentication:</strong> If you enable biometric lock (Face ID or Touch ID), the app uses iOS system biometric APIs to verify your identity. AretaCare does not access, store, or transmit your biometric data — all biometric processing is handled entirely by iOS on your device</li>
                   <li><strong>Image cache:</strong> Viewed images (documents, thumbnails) are cached in device memory for performance and cleared on logout or when the device needs to reclaim memory</li>
                   <li><strong>Response cache:</strong> Recent API responses are cached temporarily in device memory to improve performance. All caches are cleared on logout</li>
-                  <li><strong>Preferences:</strong> Non-sensitive settings (active session, selected tab, biometric lock preference) are stored in app-local storage and cleared on logout</li>
+                  <li><strong>Preferences:</strong> Non-sensitive settings (active session, selected tab, biometric lock preference) are stored in app-local storage and cleared on logout. The Use in CarPlay setting belongs to the iPhone and is kept after logout, so signing in again can't turn CarPlay back on</li>
+                  <li><strong>Recordings waiting to upload:</strong> A recording whose upload fails is kept in the app&apos;s private storage, protected by iOS file encryption and excluded from backups, until it uploads or you discard it. Only the person who recorded it sees it</li>
                   <li><strong>Temporary files:</strong> Audio recordings and document previews may create temporary files that are automatically deleted after use</li>
                 </ul>
               </div>
@@ -438,7 +440,7 @@ const PrivacyPolicy = () => {
                   <li>iOS: Keychain storage with device-only accessibility (tokens cannot be transferred to other devices)</li>
                   <li>iOS: Optional biometric authentication (Face ID/Touch ID) for app access</li>
                   <li>iOS: Device integrity checking to detect compromised devices</li>
-                  <li>iOS: All cached data (images, API responses, preferences) cleared on logout</li>
+                  <li>iOS: All cached data (images, API responses) and account preferences cleared on logout</li>
                 </ul>
               </div>
 
@@ -484,7 +486,8 @@ const PrivacyPolicy = () => {
                   <li>All uploaded documents and audio files are permanently deleted from S3 storage</li>
                   <li>Document thumbnails and audio transcriptions are permanently deleted</li>
                   <li>All daily digests are permanently deleted from the database</li>
-                  <li>Care session collaborator access is removed</li>
+                  <li>The care session's Health Profile is permanently deleted from the database</li>
+                  <li>Care session collaborator access is removed, for everyone the care session is shared with</li>
                   <li>Your user account remains active with any other care sessions intact</li>
                 </ul>
               </div>
@@ -502,7 +505,7 @@ const PrivacyPolicy = () => {
                   <li>Your push notification device tokens (iOS app)</li>
                 </ul>
                 <p className="text-gray-700 dark:text-gray-300 leading-relaxed text-base mt-3">
-                  On the iOS app, logging out clears all locally stored data including Keychain tokens, cached images, cached API responses, and app preferences. Uninstalling the app removes all on-device data. Keychain items may persist after uninstallation on some iOS versions; logging out before uninstalling ensures complete removal.
+                  On the iOS app, signing out clears locally stored data including Keychain tokens, cached images, cached API responses, and app preferences (the Use in CarPlay setting, which belongs to the iPhone, is kept). Recordings waiting to upload are deleted when you sign out yourself. When the app signs you out on its own (after inactivity, when your session expires, or to sign in again after a password or email change), they stay on the device so you can upload them after signing back in, and they are deleted if someone else signs in instead. Uninstalling the app removes all on-device data. Keychain items may persist after uninstallation on some iOS versions; logging out before uninstalling ensures complete removal.
                 </p>
               </div>
 

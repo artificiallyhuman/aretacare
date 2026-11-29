@@ -163,15 +163,16 @@ struct ProfilePendingChangesView: View {
                 let newEntries = dictionaryMap(newValue)
 
                 if !oldEntries.isEmpty || !newEntries.isEmpty {
-                    // Object edit — show changed fields
-                    let allKeys = Array(Set(Array(oldEntries.keys) + Array(newEntries.keys)))
-                        .filter { $0 != "id" }
-                        .sorted()
+                    // Object edit: only the fields it writes. Accepting writes those and
+                    // leaves the rest of the item as it is (a missing or null field is never
+                    // written), so a field the edit doesn't mention is unchanged, not removed.
+                    // `oldValue` is the whole current item.
+                    let writtenKeys = newEntries.keys.sorted()
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(allKeys, id: \.self) { key in
+                        ForEach(writtenKeys, id: \.self) { key in
                             let oldVal = oldEntries[key]
                             let newVal = newEntries[key]
-                            if oldVal != newVal, oldVal != nil || newVal != nil {
+                            if oldVal != newVal {
                                 HStack(alignment: .top, spacing: 4) {
                                     Text("\(formatKey(key)):")
                                         .font(.caption.weight(.medium))
@@ -185,7 +186,7 @@ struct ProfilePendingChangesView: View {
                                     Text("\u{2192}")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    Text(newVal ?? "(removed)")
+                                    Text(newVal ?? "")
                                         .font(.caption)
                                         .foregroundStyle(.green)
                                 }

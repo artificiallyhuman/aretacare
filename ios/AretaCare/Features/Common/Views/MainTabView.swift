@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct MainTabView: View {
@@ -136,7 +137,7 @@ struct MainTabView: View {
             // Not mid-recording: a recording is uploaded to the care session it was made
             // in, and switching would tear down a recorder open in Tools. Not during a Talk
             // call either: leaving Chat or changing care session ends the call.
-            if AudioRecorderManager.isRecordingInProgress || TalkViewModel.isCallInProgress {
+            if AudioRecorderManager.isRecordingInProgress || TalkViewModel.isPhoneCallInProgress {
                 notificationRouter.clearPendingRoute()
                 return
             }
@@ -152,12 +153,36 @@ struct MainTabView: View {
             }
             notificationRouter.clearPendingRoute()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+        // The phone window's own foreground, not the app's: while CarPlay is on screen the
+        // app stays active, so unlocking the phone never posts the app-level notification.
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)
+            .filter { $0.object is UIWindowScene }) { _ in
             NotificationManager.shared.clearBadge()
             Task { await sessionVM.fetchSessions() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .sessionsDidChange)) { _ in
             Task { await sessionVM.fetchSessions() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .activeSessionDidChange)) { notification in
+            // A care session chosen in CarPlay: the phone follows, as it does a notification
+            // tap, except mid-recording or mid-call (same reasons as above).
+            guard let chooser = notification.object as? SessionViewModel, chooser !== sessionVM,
+                  let sessionId = notification.userInfo?[SessionViewModel.sessionIdKey] as? String,
+                  sessionVM.currentSession?.id != sessionId,
+                  !AudioRecorderManager.isRecordingInProgress, !TalkViewModel.isPhoneCallInProgress
+            else { return }
+            if !sessionVM.follow(sessionId: sessionId) {
+                // Not in this screen's list yet (created since it last fetched). The fetch
+                // can take a while: check again that nothing started that a switch would end,
+                // and that no other care session was chosen meanwhile.
+                Task {
+                    await sessionVM.fetchSessions()
+                    guard !AudioRecorderManager.isRecordingInProgress, !TalkViewModel.isPhoneCallInProgress,
+                          SessionViewModel.latestChoice == sessionId
+                    else { return }
+                    sessionVM.follow(sessionId: sessionId)
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .sessionAccessRevoked)) { _ in
             // An owner revoked sharing on a care session — drop it and move on.

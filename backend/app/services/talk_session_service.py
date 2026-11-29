@@ -40,7 +40,7 @@ from typing import Dict, List, Optional, Tuple
 import httpx
 import sentry_sdk
 import websockets
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, update
 
 from app.config import ai_config
 from app.core.config import settings
@@ -48,7 +48,8 @@ from app.core.database import SessionLocal
 from app.models import AudioRecording, Conversation, JournalEntry, TalkSession
 from app.models.audio_recording import AudioRecordingCategory, TranscriptionStatus
 from app.models.conversation import MessageRole, MessageType
-from app.models.talk_session import TalkOutcome, TalkStatus
+from app.models.talk_session import TalkOutcome, TalkStatus, TalkSurface
+from app.models.daily_plan import DailyPlan
 from app.models.talk_usage import TalkUsage
 from app.services.audio_transcription_service import (
     _FFMPEG_INPUT_GUARD, _stage_limiter, build_audio_keys,
@@ -65,6 +66,8 @@ logger = logging.getLogger(__name__)
 LIVE_SESSIONS_URL = "https://api.openai.com/v1/live/sessions"
 LIVE_ATTACH_URL = "wss://api.openai.com/v1/live/sessions/{session_id}/attach"
 MCP_SERVER_LABEL = "aretacare"
+SURFACE_APP = TalkSurface.APP.value
+SURFACE_CARPLAY = TalkSurface.CARPLAY.value
 
 # Sideband audio is always mono PCM16LE at 24 kHz, whatever the phone negotiated.
 PCM_RATE = 24000
@@ -74,6 +77,17 @@ PCM_CHUNK_MS = 200
 FLUSH_INTERVAL_SECONDS = 5          # transcript + heartbeat to the row
 SPEECH_STAMP_INTERVAL_SECONDS = 1   # last_user_speech_at (read by confirm_action)
 WRAP_UP_WARNING_SECONDS = 60
+# A one-tap start (CarPlay's `opening`) should hear the assistant begin. The cue in
+# session.input usually does it, but OpenAI doesn't promise it, and in the car it didn't:
+# if the assistant still hasn't said anything this long after the phone's audio started
+# arriving, the sideband tells it to begin (once per call).
+OPENING_NUDGE_SECONDS = 2.5
+# If it did speak, but before the phone's audio was connected (nobody heard it; a cold start
+# connects more slowly), it is asked to start again as soon as it has gone quiet.
+OPENING_REPEAT_SECONDS = 0.8
+# A lookup the assistant started for its opening: its answer is what the person will hear
+# first, so it gets this long before a nudge (which could start a second lookup).
+OPENING_DELEGATION_GRACE_SECONDS = 12
 SIDEBAND_MAX_RECONNECTS = 4
 # A sideband connection that lasted this long resets the reconnect budget; shorter ones
 # count against it.
@@ -138,9 +152,27 @@ def _clip_tokens(value: str, tokens: int) -> str:
     return value if len(value) <= limit else value[:limit] + "\n[truncated]"
 
 
+def _latest_digest(db, session_id: str, user_timezone: Optional[str]) -> str:
+    """Today's Daily Digest, or yesterday's, as seed text ("" when there is neither): what
+    "Catch me up" opens with, without a lookup first. The person's local date."""
+    today = local_date(user_timezone)
+    plan = db.query(DailyPlan).filter(
+        DailyPlan.session_id == session_id,
+        DailyPlan.date >= today - timedelta(days=1),
+        DailyPlan.date <= today,
+    ).order_by(DailyPlan.date.desc()).first()
+    if plan is None:
+        return ""
+    text = (plan.user_edited_content or plan.content or "").strip()
+    if not text:
+        return ""
+    when = "today" if plan.date == today else "yesterday"
+    return f"Daily Digest for {plan.date.strftime('%A, %B')} {plan.date.day} ({when}):\n" + text
+
+
 def build_session_input(
     db, session_id: str, *, user_name: str, session_name: str,
-    user_timezone: Optional[str], current_time: Optional[str],
+    user_timezone: Optional[str], current_time: Optional[str], opening: Optional[str] = None,
 ) -> List[dict]:
     """Seed context for the voice model (`session.input`, capped by OpenAI at 8,192 tokens).
 
@@ -169,6 +201,12 @@ def build_session_input(
         reference += "\n\n" + _clip_tokens(profile_text, ai_config.TALK_PROFILE_TOKENS)
     if (recent_journal or "").strip():
         reference += "\n\n" + _clip_tokens(recent_journal, ai_config.TALK_JOURNAL_TOKENS)
+    history_tokens = ai_config.TALK_HISTORY_TOKENS
+    if opening == "catch_up":
+        digest = _latest_digest(db, session_id, user_timezone)
+        if digest:
+            reference += "\n\n" + _clip_tokens(digest, ai_config.TALK_DIGEST_TOKENS)
+            history_tokens = max(0, history_tokens - ai_config.TALK_DIGEST_TOKENS)
 
     items: List[dict] = [{
         "type": "message",
@@ -183,7 +221,7 @@ def build_session_input(
     rows = db.query(Conversation).filter(
         Conversation.session_id == session_id
     ).order_by(Conversation.id.desc()).limit(ai_config.TALK_HISTORY_MESSAGES).all()
-    budget = ai_config.TALK_HISTORY_TOKENS * 4
+    budget = history_tokens * 4
     history: List[dict] = []
     for msg in rows:  # newest first: keep the most recent that fit
         content = (msg.content or "").strip()
@@ -206,12 +244,29 @@ def build_session_input(
 def build_session_config(
     *, mcp_token: str, input_items: List[dict],
     user_timezone: Optional[str], current_time: Optional[str],
+    surface: str = SURFACE_APP, opening: Optional[str] = None,
 ) -> dict:
+    """`surface` and `opening` are validated enums from the start request (api/talk.py);
+    they select fixed text from ai_config and never carry client text into the rules."""
     from app.services.talk_tools import available_tool_names, search_tool_available
 
+    instructions = ai_config.TALK_INSTRUCTIONS
     backend_instructions = ai_config.TALK_BACKEND_INSTRUCTIONS
     if not search_tool_available():
         backend_instructions += "\n" + ai_config.TALK_BACKEND_NO_SEARCH_NOTE
+    if surface == SURFACE_CARPLAY:
+        instructions += "\n" + ai_config.TALK_DRIVING_INSTRUCTIONS
+        backend_instructions += "\n" + ai_config.TALK_BACKEND_DRIVING_NOTE
+    if opening:
+        instructions += "\n" + ai_config.TALK_OPENINGS[opening]
+        if opening in ai_config.TALK_BACKEND_OPENING_NOTES:
+            backend_instructions += "\n" + ai_config.TALK_BACKEND_OPENING_NOTES[opening]
+        # Last, after the seed and the chat history: the newest message is the one that says
+        # to start. A new list, so the caller's seed isn't changed.
+        input_items = input_items + [{
+            "type": "message", "role": "developer",
+            "content": [{"type": "input_text", "text": ai_config.TALK_OPENING_CUES[opening]}],
+        }]
     tz, now_text = sanitize_user_timezone(user_timezone), sanitize_current_time(current_time)
     if now_text or tz:
         backend_instructions += (
@@ -247,7 +302,7 @@ def build_session_config(
 
     return {
         "model": ai_config.TALK_MODEL,
-        "instructions": ai_config.TALK_INSTRUCTIONS,
+        "instructions": instructions,
         "audio": {"output": {"voice": ai_config.TALK_VOICE}},
         "input": input_items,
         "store": False,
@@ -301,8 +356,9 @@ async def create_live_session(sdp_offer: str, session_config: dict) -> Tuple[str
 # ---------------------------------------------------------------------------
 
 def _flush_row(talk_id: str, turns: Optional[List[dict]], last_speech: Optional[datetime],
-               duration: Optional[float], heartbeat: Optional[datetime] = None) -> int:
-    """Heartbeat + transcript. Returns 0 when the row is no longer this call's to write."""
+               duration: Optional[float], heartbeat: Optional[datetime] = None) -> Optional[str]:
+    """Heartbeat + transcript. Returns the call's surface (it changes when a phone call moves
+    to the car), or None when the row is no longer this call's to write."""
     values = {"heartbeat_at": heartbeat or datetime.utcnow()}
     if turns is not None:
         values["transcript"] = turns
@@ -312,11 +368,15 @@ def _flush_row(talk_id: str, turns: Optional[List[dict]], last_speech: Optional[
         values["duration_seconds"] = duration
     db = SessionLocal()
     try:
-        count = db.query(TalkSession).filter(
-            TalkSession.id == talk_id, TalkSession.status == TalkStatus.ACTIVE.value
-        ).update(values, synchronize_session=False)
+        row = db.execute(
+            update(TalkSession)
+            .where(TalkSession.id == talk_id, TalkSession.status == TalkStatus.ACTIVE.value)
+            .values(values)
+            .returning(TalkSession.surface)
+            .execution_options(synchronize_session=False)
+        ).first()
         db.commit()
-        return count
+        return (row[0] or SURFACE_APP) if row else None
     finally:
         db.close()
 
@@ -828,7 +888,30 @@ async def _send(ws, payload: dict) -> None:
         await ws.send(json.dumps(payload))
 
 
-async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) -> None:
+async def _send_or_reconnect(ws, payload: dict) -> None:
+    """For a message the call depends on (the opening nudge, the driving rules, the wrap-up
+    warning): a failed send raises into the reconnect loop instead of being swallowed, so
+    the caller marks it sent only once it went out, and the next connection sends it."""
+    await ws.send(json.dumps(payload))
+
+
+def _opening_nudge_due(state: dict) -> float:
+    """When a one-tap start whose assistant hasn't been heard yet gets nudged (monotonic
+    seconds). Called once the phone's audio has arrived."""
+    unheard = state["unheard_output_at"] is not None
+    due = state["phone_audio_at"] + (OPENING_REPEAT_SECONDS if unheard else OPENING_NUDGE_SECONDS)
+    if unheard:
+        # Not while it may still be finishing what nobody heard.
+        due = max(due, state["unheard_output_at"] + OPENING_REPEAT_SECONDS)
+    if state["delegation_at"] is not None:
+        due = max(due, state["delegation_at"] + OPENING_DELEGATION_GRACE_SECONDS)
+    return due
+
+
+async def _run_sideband(
+    talk_id: str, openai_session_id: str, max_seconds: int, opening: Optional[str] = None,
+    surface: str = SURFACE_APP,
+) -> None:
     recorder = _Recorder(talk_id)
     transcript = _Transcript()
     end_requested = _end_requests[talk_id]
@@ -837,6 +920,15 @@ async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) 
         "reason": None, "closed": False, "close_sent_at": None, "warned": False,
         "usage_seconds": None, "last_speech": None, "last_speech_mono": started,
         "last_flush": started, "last_speech_stamp": 0.0, "row_gone": False,
+        # For a one-tap start: when the phone's audio first arrived, and whether anyone has
+        # spoken since (assistant output from before that moment went unheard).
+        "phone_audio_at": None, "assistant_heard": False, "user_spoke": False, "nudged": False,
+        # Assistant output from before the phone's audio arrived (unheard), and when the
+        # assistant last started a lookup.
+        "unheard_output_at": None, "delegation_at": None,
+        # Whether the voice model has the driving rules, and whether they still have to be
+        # sent: a phone call that moved to the car (`POST .../surface`) gets them mid-call.
+        "driving": surface == SURFACE_CARPLAY, "driving_due": False,
     }
 
     async def flush(force: bool = False) -> None:
@@ -847,8 +939,13 @@ async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) 
         turns = transcript.snapshot() if transcript.dirty else None
         transcript.dirty = False
         try:
-            if await asyncio.to_thread(_flush_row, talk_id, turns, state["last_speech"], state["usage_seconds"]) == 0:
+            row_surface = await asyncio.to_thread(
+                _flush_row, talk_id, turns, state["last_speech"], state["usage_seconds"]
+            )
+            if row_surface is None:
                 state["row_gone"] = True
+            elif row_surface == SURFACE_CARPLAY and not state["driving"]:
+                state["driving"] = state["driving_due"] = True
         except Exception as e:  # a missed beat is harmless; the next tick retries
             logger.warning(f"Talk {talk_id}: heartbeat failed: {e}")
             if turns is not None:
@@ -863,9 +960,15 @@ async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) 
     async def handle(ws, event: dict) -> None:
         kind = event.get("type")
         if kind == "session.input_audio.append":
+            if state["phone_audio_at"] is None:
+                state["phone_audio_at"] = time.monotonic()
             with contextlib.suppress(Exception):
                 recorder.add_input(base64.b64decode(event.get("audio") or ""))
         elif kind == "session.output_audio.delta":
+            if state["phone_audio_at"] is not None:
+                state["assistant_heard"] = True
+            else:
+                state["unheard_output_at"] = time.monotonic()
             with contextlib.suppress(Exception):
                 recorder.add_output(
                     base64.b64decode(event.get("delta") or ""), event.get("start_ms") or 0, event.get("end_ms")
@@ -875,6 +978,7 @@ async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) 
                 # Replayed after a reconnect: the person said it before, not now. Stamping
                 # it would let confirm_action accept a proposal they never answered.
                 return
+            state["user_spoke"] = True
             now = time.monotonic()
             state["last_speech"] = datetime.utcnow()
             state["last_speech_mono"] = now
@@ -884,7 +988,13 @@ async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) 
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(_flush_row, talk_id, None, state["last_speech"], None)
         elif kind == "session.output_transcript.delta":
+            if state["phone_audio_at"] is not None:
+                state["assistant_heard"] = True
+            else:
+                state["unheard_output_at"] = time.monotonic()
             transcript.add("assistant", event)
+        elif isinstance(kind, str) and kind.startswith("session.delegation."):
+            state["delegation_at"] = time.monotonic()
         elif kind == "session.usage.updated":
             seconds = (event.get("usage") or {}).get("seconds")
             if isinstance(seconds, (int, float)):
@@ -942,13 +1052,35 @@ async def _run_sideband(talk_id: str, openai_session_id: str, max_seconds: int) 
                 await request_close(ws, "silence")
             elif (not state["warned"] and max_seconds > 2 * WRAP_UP_WARNING_SECONDS
                   and elapsed >= max_seconds - WRAP_UP_WARNING_SECONDS):
-                state["warned"] = True
-                await _send(ws, {
+                await _send_or_reconnect(ws, {
                     "type": "session.instructions.append", "delegation_id": None,
                     "content": "About one minute remains in this conversation. At the next natural "
                                "pause, tell the person and help them wrap up.",
                 })
+                state["warned"] = True
+            if (opening and not state["nudged"] and state["close_sent_at"] is None
+                    and state["phone_audio_at"] is not None
+                    and not state["assistant_heard"] and not state["user_spoke"]
+                    and now >= _opening_nudge_due(state)):
+                # OpenAI's documented way to make a running session say something now.
+                repeat = state["unheard_output_at"] is not None
+                await _send_or_reconnect(ws, {
+                    "type": "session.instructions.append", "delegation_id": None,
+                    "content": ai_config.TALK_OPENING_REPEAT if repeat else ai_config.TALK_OPENING_NUDGE,
+                })
+                state["nudged"] = True
+                logger.info(f"Talk {talk_id}: the {opening} opening "
+                            f"{'went unheard' if repeat else 'had not started'}; nudged it")
             await flush()
+            if state["driving_due"] and state["close_sent_at"] is None:
+                # Cleared only once it went out: a failed send raises into the reconnect
+                # loop, and the next connection sends it.
+                await _send_or_reconnect(ws, {
+                    "type": "session.instructions.append", "delegation_id": None,
+                    "content": ai_config.TALK_DRIVING_HANDOFF,
+                })
+                state["driving_due"] = False
+                logger.info(f"Talk {talk_id}: moved to the car; driving rules added")
 
     try:
         failures = 0
@@ -1028,11 +1160,17 @@ def _on_task_done(talk_id: str, task: asyncio.Task) -> None:
             sentry_sdk.capture_exception(exc)
 
 
-def start_sideband(talk_id: str, openai_session_id: str, max_seconds: int) -> asyncio.Task:
+def start_sideband(
+    talk_id: str, openai_session_id: str, max_seconds: int, opening: Optional[str] = None,
+    surface: str = SURFACE_APP,
+) -> asyncio.Task:
     """Launch the sideband detached from the request (create_task + a strong reference:
     a Starlette BackgroundTask would pin the request's DB connection for the whole call)."""
     _end_requests[talk_id] = asyncio.Event()
-    task = asyncio.create_task(_run_sideband(talk_id, openai_session_id, max_seconds), name=f"talk-{talk_id}")
+    task = asyncio.create_task(
+        _run_sideband(talk_id, openai_session_id, max_seconds, opening=opening, surface=surface),
+        name=f"talk-{talk_id}",
+    )
     _tasks[talk_id] = task
     task.add_done_callback(lambda t: _on_task_done(talk_id, t))
     return task
