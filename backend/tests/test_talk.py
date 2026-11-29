@@ -699,6 +699,9 @@ def test_repeats_are_recognised_in_every_list():
     # Parentheses that both say something, and nothing in common, name two things.
     assert kind("medications", "Insulin (Lantus)", "Insulin (Humalog)") is None
     assert kind("medications", "Insulin (Lantus)", "insulin") == "same"
+    # Merging keeps one name, so each must not say something the other doesn't.
+    assert kind("medications", "Levothyroxine 100 mcg", "Levothyroxine (Synthroid)") is None
+    assert kind("medications", "Levothyroxine 100 mcg", "Levothyroxine (Synthroid)", b={"dose": "100 mcg"}) == "same"
     assert kind("allergies", "Antibiotics (penicillin)", "Antibiotics (sulfa)") is None
     # Same name, different relationship or specialty: two people.
     assert kind("caregivers", "Sarah", "Sarah", a={"relationship": "Daughter"}, b={"relationship": "Neighbor"}) is None
@@ -974,6 +977,47 @@ def test_a_strength_written_only_in_the_name_is_kept():
     # When the listed one already states it (here in its dose), the name says nothing new.
     with_dose = {"medications": [{"id": "med_levo01", "name": "Levothyroxine", "dose": "100 mcg"}]}
     assert ProfileService.screen_suggestion(with_dose, [], add).reason == "in_profile"
+
+
+def test_merging_never_loses_detail():
+    """The rule behind every merge: consolidating entries never drops anything one of them
+    said. A new profile is merged with no review, so this is checked in every order."""
+    import copy
+    import itertools
+    from app.services.profile_service import ProfileService, _all_details
+
+    def facts(items):
+        found = set()
+        for item in items:
+            found |= {("detail", d) for d in _all_details("medications", item)}
+            found |= {(k, " ".join(str(v).split()).casefold()) for k, v in item.items()
+                      if k not in ("id", "name") and v not in (None, "")}
+        return found
+
+    groups = [
+        [{"name": "Levothyroxine 100 mcg"}, {"name": "Levothyroxine (Synthroid)"}, {"name": "Levothyroxine"}],
+        [{"name": "Insulin (Lantus)"}, {"name": "Insulin", "dose": "10 units"},
+         {"name": "Tylenol", "frequency": "as needed"}, {"name": "Acetaminophen (Tylenol)"}],
+        [{"name": "Ibuprofen"}, {"name": "Ibuprofen 600 mg tablet", "frequency": "every 6 hours"},
+         {"name": "Ibuprofen 800 mg"}, {"name": "ibuprofen (Advil)", "notes": "with food"}],
+    ]
+    for group in groups:
+        for order in itertools.permutations(group):
+            profile = {"medications": copy.deepcopy(list(order))}
+            ProfileService._collapse_repeats(profile)
+            lost = facts(order) - facts(profile["medications"])
+            assert not lost, (order, lost)
+
+    # The example that broke the rule: strength in one name, brand in the other.
+    for order in itertools.permutations([{"name": "Levothyroxine 100 mcg"}, {"name": "Levothyroxine (Synthroid)"}]):
+        profile = {"medications": copy.deepcopy(list(order))}
+        assert ProfileService._collapse_repeats(profile) == 0 and len(profile["medications"]) == 2
+    # With the strength in the brand entry's dose, nothing is lost by merging them.
+    for order in itertools.permutations([{"name": "Levothyroxine 100 mcg"},
+                                         {"name": "Levothyroxine (Synthroid)", "dose": "100 mcg"}]):
+        profile = {"medications": copy.deepcopy(list(order))}
+        ProfileService._collapse_repeats(profile)
+        assert profile["medications"] == [{"name": "Levothyroxine (Synthroid)", "dose": "100 mcg"}], order
 
 
 def test_a_generic_name_never_swallows_specific_ones():

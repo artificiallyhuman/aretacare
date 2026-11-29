@@ -173,23 +173,41 @@ def _stated_strengths(item: Dict) -> set:
     return _strengths(item.get("name")) | _strengths(item.get("dose"))
 
 
-def _name_adds_detail(list_name: str, existing: Dict, new_item: Dict) -> Optional[str]:
-    """`new_item`'s name when it says something `existing` doesn't, which the profile would
-    otherwise lose (names are compared without it): a medication strength `existing` states
-    nowhere ("Levothyroxine 100 mcg" for a listed "Levothyroxine" with no dose), or words in
-    parentheses on the same name ("Insulin (Lantus)" for "Insulin", "Pressure ulcer
-    (sacrum)" for "Pressure ulcer")."""
-    primary = PRIMARY_FIELDS.get(list_name)
-    if list_name not in NAMED_LISTS or not primary:
+def _name_details(list_name: str, item: Dict) -> set:
+    """What an item's name says about which thing it is, compared loosely: the name, what's
+    in its parentheses, and for a medication the strengths written into it
+    ("Levothyroxine 100 mcg (Synthroid)" says levothyroxine, synthroid and 100mcg)."""
+    value = item.get(PRIMARY_FIELDS.get(list_name, ""))
+    main, inner = _name_keys(list_name, value)
+    details = ({main} if main else set()) | inner
+    if list_name == "medications":
+        details |= _strengths(value)
+    return details
+
+
+def _all_details(list_name: str, item: Dict) -> set:
+    """What an item says about which thing it is anywhere: its name's details, and for a
+    medication the strength in its dose as well."""
+    details = _name_details(list_name, item)
+    if list_name == "medications":
+        details |= _strengths(item.get("dose"))
+    return details
+
+
+def _richer_name(list_name: str, existing: Dict, new_item: Dict) -> Optional[str]:
+    """`new_item`'s name, when it should replace `existing`'s on a merge: it says something
+    `existing` says nowhere, and everything `existing`'s name says is still said by the
+    new item ("Levothyroxine" → "Levothyroxine 100 mcg", "Insulin" → "Insulin (Lantus)",
+    "Levothyroxine 100 mcg" → "Levothyroxine (Synthroid)" with a 100 mcg dose)."""
+    if list_name not in NAMED_LISTS:
         return None
-    name = new_item.get(primary)
+    name = new_item.get(PRIMARY_FIELDS[list_name])
     if not isinstance(name, str):
         return None
-    if list_name == "medications" and _strengths(name) and not _stated_strengths(existing):
+    if (_name_details(list_name, existing) <= _all_details(list_name, new_item)
+            and not _name_details(list_name, new_item) <= _all_details(list_name, existing)):
         return name
-    main_new, inner_new = _name_keys(list_name, name)
-    main_old, inner_old = _name_keys(list_name, existing.get(primary))
-    return name if inner_new and not inner_old and main_new == main_old else None
+    return None
 
 
 def _name_keys(list_name: str, value: Any) -> Tuple[str, set]:
@@ -1394,8 +1412,9 @@ class ProfileService:
         ignored, and for named things also what's in parentheses ("Acetaminophen (Tylenol)"
         is Tylenol), a strength or pill form in a medication's name ("Ibuprofen 600 mg
         tablet" is Ibuprofen) and a provider's title and credentials ("Dr. Avery Patel" is
-        "Avery Patel, MD"). Two names whose parentheses both say something, and nothing in
-        common, are two things ("Insulin (Lantus)" and "Insulin (Humalog)"). A condition is
+        "Avery Patel, MD"), but only when one item says everything the other's name says,
+        so merging them loses nothing: "Insulin (Lantus)" and "Insulin (Humalog)", or
+        "Levothyroxine 100 mcg" and "Levothyroxine (Synthroid)", are kept apart. A condition is
         never matched by what's in another's parentheses, which can be a cause or a site
         ("Chronic kidney disease (hypertension)" is not hypertension). Two caregivers with
         different relationships, or providers with different specialties, are two people.
@@ -1425,10 +1444,17 @@ class ProfileService:
                 value_a, value_b = _loose(a.get(field)), _loose(b.get(field))
                 if value_a and value_b and value_a != value_b:
                     return None
+            # Merging keeps one name, so it must lose nothing: what one name says has to be
+            # said by the other item too. "Levothyroxine 100 mcg" and "Levothyroxine
+            # (Synthroid)" each say something the other doesn't, as do "Insulin (Lantus)" and
+            # "Insulin (Humalog)": both are kept. When in doubt, a duplicate the person can
+            # delete is safer than detail lost.
+            covered = (_name_details(list_name, a) <= _all_details(list_name, b)
+                       or _name_details(list_name, b) <= _all_details(list_name, a))
             if main_a == main_b:
-                return None if inner_a and inner_b and not inner_a & inner_b else "same"
+                return "same" if covered else None
             if list_name != "conditions" and (main_a in inner_b or main_b in inner_a):
-                return "same"
+                return "same" if covered else None
             if list_name == "caregivers":
                 relationship = _loose(a.get("relationship"))
                 if relationship and relationship == _loose(b.get("relationship")) and _same_person_name(main_a, main_b):
@@ -1501,10 +1527,10 @@ class ProfileService:
     @staticmethod
     def _missing_fields(existing: Dict, new_item: Optional[Dict], list_name: Optional[str] = None) -> Dict:
         """The fields of `new_item` that `existing` has no value for. With a `list_name`, that
-        includes a name that adds detail (`_name_adds_detail`), carried as the name."""
+        includes a name that says more (`_richer_name`), carried as the name."""
         fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
                   if k != "id" and v not in _EMPTY and existing.get(k) in _EMPTY}
-        if list_name and new_item and (name := _name_adds_detail(list_name, existing, new_item)):
+        if list_name and new_item and (name := _richer_name(list_name, existing, new_item)):
             fields[PRIMARY_FIELDS[list_name]] = name
         return fields
 
@@ -1512,12 +1538,12 @@ class ProfileService:
     def _changed_fields(existing: Dict, new_item: Optional[Dict], list_name: str) -> Dict:
         """The fields of `new_item` that say something `existing` doesn't: missing there, or
         different. The name stays as it is ("Acetaminophen (Tylenol)" doesn't become
-        "Tylenol"), except one that adds detail (`_name_adds_detail`): a listed
+        "Tylenol"), except for a name that says more (`_richer_name`): a listed
         "Levothyroxine" becomes "Levothyroxine 100 mcg", "Insulin" becomes "Insulin (Lantus)"."""
         primary = PRIMARY_FIELDS.get(list_name)
         fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
                   if k not in ("id", primary) and v not in _EMPTY and not ProfileService._same(existing.get(k), v)}
-        if new_item and (name := _name_adds_detail(list_name, existing, new_item)):
+        if new_item and (name := _richer_name(list_name, existing, new_item)):
             fields[primary] = name
         return fields
 

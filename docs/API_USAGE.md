@@ -429,8 +429,9 @@ review, whichever source suggests them (the AI update or Talk). Two list items c
 same thing when the field that names them matches with case, spacing and punctuation
 ignored. For caregivers, providers, medications, conditions and allergies, a name in
 parentheses also matches ("Acetaminophen (Tylenol)" = Tylenol; not for conditions, where
-parentheses can name a cause or a site; names whose parentheses differ, "Insulin (Lantus)" and
-"Insulin (Humalog)", are two things), and so does a medication
+parentheses can name a cause or a site; and only when one item says
+everything the other's name says, so a merge loses nothing: "Levothyroxine 100 mcg" and
+"Levothyroxine (Synthroid)" stay two items), and so does a medication
 with its strength or pill form ("Ibuprofen 600 mg tablet" = Ibuprofen), or a provider with a
 title or credentials ("Dr. Avery Patel" = "Avery Patel, MD"). A release form is part of a
 medication's name (Metformin ER is not Metformin), and two medications that state different
