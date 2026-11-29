@@ -66,8 +66,11 @@ class TalkSession(Base):
     # only valid while status = 'active'.
     mcp_token_hash = Column(String(64), nullable=False, unique=True)
     tool_call_count = Column(Integer, nullable=False, default=0)
-    pending_actions = Column(JSONB, nullable=True)   # proposed writes awaiting a spoken yes
-    transcript = Column(JSONB, nullable=True)        # [{role, text, start_ms, end_ms}]
+    # none_as_null: clearing either one (None) stores SQL NULL. By default SQLAlchemy stores
+    # None in a JSON column as the JSON value null, which `IS NOT NULL` still matches, so the
+    # startup cleanup rewrote and recounted every finished call at every start.
+    pending_actions = Column(JSONB(none_as_null=True), nullable=True)   # proposed writes awaiting a spoken yes
+    transcript = Column(JSONB(none_as_null=True), nullable=True)        # [{role, text, start_ms, end_ms}]
 
     audio_recording_id = Column(Integer, ForeignKey("audio_recordings.id", ondelete="SET NULL"), nullable=True)
     journal_entries_created = Column(Integer, nullable=True)

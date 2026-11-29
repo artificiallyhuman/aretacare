@@ -1596,6 +1596,30 @@ def test_startup_clears_transcripts_of_calls_that_are_over(db, alice):
         "dead_finalizer", "interrupted"]
 
 
+
+def test_a_cleared_transcript_is_stored_as_null(db, alice):
+    """Clearing stores SQL NULL, not the JSON value null. The startup cleanup filters on
+    IS NOT NULL, so a JSON null matched every finished call at every start: each one was
+    rewritten and counted again (production logged 33, then 43 "cleared", Nov 29, 2026)."""
+    from sqlalchemy import text
+
+    long_ago = datetime.utcnow() - timedelta(seconds=talk_service.FINALIZING_STALE_SECONDS + 60)
+    talk_id, _token = live_call(db, alice)
+    db.query(TalkSession).filter(TalkSession.id == talk_id).update(
+        {"status": "completed", "ended_at": long_ago, "heartbeat_at": long_ago, "transcript": TURNS})
+    db.commit()
+
+    assert talk_service.clear_saved_transcripts(db) == 1
+    assert talk_service.clear_saved_transcripts(db) == 0  # nothing left to clear
+
+    talk = db.query(TalkSession).filter(TalkSession.id == talk_id).one()
+    talk.pending_actions = None  # the ORM path (_finish_row, a confirmed write) too
+    db.commit()
+    stored = db.execute(text(
+        "SELECT transcript IS NULL, pending_actions IS NULL FROM talk_sessions WHERE id = :id"
+    ), {"id": talk_id}).one()
+    assert tuple(stored) == (True, True)
+
 # --- a save cut off by a deploy is resumed, not lost ---------------------------
 
 def cancel_finalize_at(monkeypatch, talk_id, stage, recorder=None):
