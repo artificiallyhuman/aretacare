@@ -412,7 +412,7 @@ Clients should always send it: without it the server uses its own UTC date.
 ```bash
 GET    /api/profile/{session_id}                        # Get profile
 GET    /api/profile/{session_id}/check                  # Check if AI update available
-POST   /api/profile/{session_id}/update                 # AI profile update (the apps run it when the profile is opened with new activity; one at a time per care session, a second request returns the profile as it is)
+POST   /api/profile/{session_id}/update                 # AI profile update (the apps run it when the profile is opened with new activity; one at a time per care session: a second request waits up to 45 s for the first and returns the finished profile, or 409 if it is still running)
 PUT    /api/profile/{session_id}                        # Manual full profile update
 PATCH  /api/profile/{session_id}/section                # Update a single section (see valid sections below)
 GET    /api/profile/{session_id}/pending-changes        # Get pending AI-suggested changes

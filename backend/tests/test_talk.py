@@ -1009,30 +1009,57 @@ def test_two_edits_of_one_item_keep_both_changes():
 
 def test_one_profile_update_at_a_time(client, db, alice, monkeypatch):
     """The apps update a profile by themselves when it's opened with new activity, so two
-    people opening a shared profile at once would each start one. While one runs, another
-    request returns the profile as it is without a second model call, and the lock is
-    released afterwards."""
+    people opening a shared profile at once would each start one. The second waits for the
+    first and returns the finished profile; returning the old one at once told that app it
+    was up to date, and the new suggestions stayed hidden until it was reopened."""
+    import threading
+    from sqlalchemy import text
+    from app.api import profile as profile_api
+    from app.core.database import engine
     from app.services.profile_service import ProfileService
 
     empty_profile(db, alice)
     calls = []
+    key = {"k": f"profile_update:{alice.session_id}"}
 
     async def fake_update(db_session, session_id, user_id=None):
         calls.append(session_id)
         return await ProfileService.get_or_create_profile(db_session, session_id), True
 
+    def hold_lock():
+        conn = engine.connect()
+        assert conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"), key).scalar()
+        conn.commit()
+        return conn
+
+    def release_lock(conn):
+        conn.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), key)
+        conn.commit()
+        conn.close()
+
     monkeypatch.setattr(ProfileService, "update_profile_from_activity", staticmethod(fake_update))
     url = f"/api/profile/{alice.session_id}/update"
-    with ProfileService.update_lock(alice.session_id) as acquired:
-        assert acquired
-        busy = client.post(url, headers=alice.auth_headers(client))
-        assert busy.status_code == 200, busy.text
-        assert busy.json()["profile_data"]["medications"][0]["name"] == "Lisinopril" and calls == []
+
+    # Still running when the wait runs out: "try again", and no second model call.
+    monkeypatch.setattr(profile_api, "PROFILE_UPDATE_WAIT_SECONDS", 1)
+    conn = hold_lock()
+    busy = client.post(url, headers=alice.auth_headers(client))
+    release_lock(conn)
+    assert busy.status_code == 409 and calls == []
+
+    # Finishes while the second request waits: it then runs and returns the result.
+    monkeypatch.setattr(profile_api, "PROFILE_UPDATE_WAIT_SECONDS", 10)
+    conn = hold_lock()
+    threading.Timer(1.5, release_lock, args=(conn,)).start()
+    waited = client.post(url, headers=alice.auth_headers(client))
+    assert waited.status_code == 200, waited.text
+    assert waited.json()["profile_data"]["medications"][0]["name"] == "Lisinopril"
+    assert calls == [alice.session_id]
+
+    # Released after each update.
     assert client.post(url, headers=alice.auth_headers(client)).status_code == 200
-    assert client.post(url, headers=alice.auth_headers(client)).status_code == 200
-    assert calls == [alice.session_id, alice.session_id]   # released after each update
-    with ProfileService.update_lock(alice.session_id) as acquired:
-        assert acquired
+    assert calls == [alice.session_id, alice.session_id]
+    release_lock(hold_lock())
 
 
 def test_a_suggestion_never_clears_a_field():

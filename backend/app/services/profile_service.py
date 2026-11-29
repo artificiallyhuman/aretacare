@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 import time
+import asyncio
 import contextlib
 from types import SimpleNamespace
 from sqlalchemy import text
@@ -392,21 +393,36 @@ class ProfileService:
         return profile
 
     @staticmethod
-    @contextlib.contextmanager
-    def update_lock(session_id: str):
+    @contextlib.asynccontextmanager
+    async def update_lock(session_id: str, wait_seconds: float = 0):
         """Yields whether this request may update the care session's profile: one update
         at a time, on every instance. The apps run an update by themselves when the
         profile is opened with new activity, so two people opening a shared profile at
-        once would both start one (repeats would still be caught, at the cost of a
-        second model call). A session-level advisory lock on its own connection, released
-        afterwards; committed at once so the connection isn't left idle in a transaction
-        through the model call."""
+        once would both start one. The second waits up to `wait_seconds` for the first
+        to finish; its own update then finds the activity already read and returns the
+        finished profile, suggestions included, with no second model call. (Returning the
+        old profile at once told that app it was up to date, and it never saw the new
+        suggestions until reopened.)
+
+        A session-level advisory lock on its own connection, released afterwards and
+        committed at once so the connection isn't left idle in a transaction through the
+        model call. Tried every second rather than waited on: a blocking lock call would
+        stall the event loop."""
         key = f"profile_update:{session_id}"
-        conn = engine.connect()
-        acquired = False
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            conn = engine.connect()
+            try:
+                acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": key}).scalar())
+                conn.commit()
+            except Exception:
+                conn.invalidate()
+                raise
+            if acquired or time.monotonic() >= deadline:
+                break
+            conn.close()
+            await asyncio.sleep(1)
         try:
-            acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": key}).scalar())
-            conn.commit()
             yield acquired
         finally:
             try:
