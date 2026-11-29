@@ -2289,18 +2289,21 @@ const Profile = () => {
                       {typeof change.old_value === 'object' && typeof change.new_value === 'object' ? (
                         // Show side-by-side comparison for object edits
                         <div className="space-y-2">
-                          {Object.keys({...change.old_value, ...change.new_value}).filter(k => k !== 'id').map(key => {
+                          {/* Only the fields the edit writes: accepting leaves the rest of the item
+                              as it is (a missing or null field is never written), so a field the
+                              edit doesn't mention is unchanged, not removed. old_value is the
+                              whole current item. */}
+                          {Object.keys(change.new_value || {}).filter(k => k !== 'id').map(key => {
                             const oldVal = change.old_value?.[key];
                             const newVal = change.new_value?.[key];
-                            const isChanged = oldVal !== newVal && (oldVal || newVal);
-                            if (!isChanged) return null;
+                            if (newVal === null || newVal === undefined || newVal === '' || oldVal === newVal) return null;
                             return (
                               <div key={key} className="bg-gray-50 dark:bg-gray-700 p-2 rounded text-sm">
                                 <span className="font-medium text-gray-700 dark:text-gray-300">{key.replace(/_/g, ' ')}:</span>
                                 {oldVal && (
                                   <span className="ml-2 line-through text-red-600 dark:text-red-400">{String(oldVal)}</span>
                                 )}
-                                <span className="ml-2 text-green-600 dark:text-green-400">→ {String(newVal || '(removed)')}</span>
+                                <span className="ml-2 text-green-600 dark:text-green-400">→ {String(newVal)}</span>
                               </div>
                             );
                           })}
