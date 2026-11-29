@@ -92,6 +92,7 @@
 		8E475BD5BF049F2E8FCA794D /* UploadingOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B6124FE5F1F288FDCCF3610 /* UploadingOverlay.swift */; };
 		8E4FC074E8DBB779213D2EA6 /* QuickLookPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B759C834B49BF710003B2B1C /* QuickLookPreviewView.swift */; };
 		8F7DBC1C2B4D29963F9500D6 /* ClipboardHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2221EBB0311842171EB37D1F /* ClipboardHelper.swift */; };
+		8FF77F0A877E3066CCA32F43 /* DeleteCareSessionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB25B77EEB5C2009A71F67A /* DeleteCareSessionSheet.swift */; };
 		96C9F23E51B4B5A331235B88 /* String+MIMEType.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA19ABBC28D5C2612C91B1C9 /* String+MIMEType.swift */; };
 		97848642AC252DFAF8AB531E /* AuthHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1686B821C4BEADF4D132BD7 /* AuthHeaderView.swift */; };
 		98506A94BE085A707B70A115 /* JargonTranslatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFBF8FE6795307741190A3D0 /* JargonTranslatorView.swift */; };
@@ -206,6 +207,7 @@
 		468CD248681253DD60869A58 /* ToolsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolsViewModel.swift; sourceTree = "<group>"; };
 		4BAD271302ED5D3806558969 /* CarPlayImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayImages.swift; sourceTree = "<group>"; };
 		4DFFD6DF8A0DBEA03685BF4D /* CachedAsyncImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachedAsyncImage.swift; sourceTree = "<group>"; };
+		4EB25B77EEB5C2009A71F67A /* DeleteCareSessionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteCareSessionSheet.swift; sourceTree = "<group>"; };
 		588E93220FDAC4220B34A9BC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		599922BF9E177CD6156FBCCB /* DateSidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DateSidebarView.swift; sourceTree = "<group>"; };
 		5AE9906858215E6F133F6633 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
@@ -340,6 +342,7 @@
 				104A3074B65CB23965BB22CC /* ChangeEmailView.swift */,
 				9CD10DC4C25801F0C24FA239 /* ChangeNameView.swift */,
 				FB79FB6E3DA32AD93A2A4DF5 /* ChangePasswordView.swift */,
+				4EB25B77EEB5C2009A71F67A /* DeleteCareSessionSheet.swift */,
 				7DECAA9BDDE5AE9E110E9580 /* SessionColorPickerView.swift */,
 				A8CE85E368E4932F43A4CDBE /* SessionDetailView.swift */,
 				FA35BEB29B1FBD5AF62FCAD9 /* SettingsView.swift */,
@@ -1197,6 +1200,7 @@
 				C1A43B5E8635795709959977 /* DateCalendarSheetView.swift in Sources */,
 				C1D31A2E8439623A42FE8048 /* DateNavigatorBar.swift in Sources */,
 				63DE449C6DB96780205EA549 /* DateSidebarView.swift in Sources */,
+				8FF77F0A877E3066CCA32F43 /* DeleteCareSessionSheet.swift in Sources */,
 				158DB74F3455A7A35352506C /* DocumentDetailView.swift in Sources */,
 				7AC43E9DA2B4C22F9AA745F8 /* DocumentModels.swift in Sources */,
 				BE3841DBFB226AB6B6467939 /* DocumentsListView.swift in Sources */,
