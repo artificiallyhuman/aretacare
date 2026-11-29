@@ -165,6 +165,19 @@ def _strengths(value: Any) -> set:
     return {re.sub(r"\s+|,(?=\d{3}(?!\d))", "", s.lower()) for s in _STRENGTH.findall(value)}
 
 
+def _stated_strengths(item: Dict) -> set:
+    """Every strength a medication item states, in its name or its dose."""
+    return _strengths(item.get("name")) | _strengths(item.get("dose"))
+
+
+def _strength_only_in_name(existing: Dict, new_item: Dict) -> Optional[str]:
+    """`new_item`'s name when it states a strength and `existing` states none anywhere
+    ("Levothyroxine 100 mcg" for a listed "Levothyroxine" with no dose). That name is new
+    information, not a spelling of the old one."""
+    name = new_item.get("name")
+    return name if _strengths(name) and not _stated_strengths(existing) else None
+
+
 def _name_keys(list_name: str, value: Any) -> Tuple[str, set]:
     """A name as compared for repeats: the name outside parentheses, and what they hold
     ("Acetaminophen (Tylenol)" is acetaminophen and {tylenol})."""
@@ -184,6 +197,7 @@ class Screened(NamedTuple):
     replaces: Optional[Dict] = None  # a waiting suggestion it takes the place of
     reason: Optional[str] = None     # why skipped: "in_profile", "waiting" or "no_change"
     match: Optional[Dict] = None     # the profile item an add turned out to repeat
+    other_strength: Optional[Dict] = None  # a listed medication this add names at another strength
 
 # Initialize OpenAI client. SDK retries off: one call is one bounded HTTP
 # attempt, so a degraded API can't stretch a request to timeout × 3.
@@ -1264,9 +1278,10 @@ class ProfileService:
 
         if change_type == "add":
             # Dropped only when the profile now has the same item and the add says nothing
-            # it doesn't. One that still carries something new (a new dose) is kept: accepting
-            # it updates that item (_accepted_repeat). A misheard-looking caregiver name
-            # never drops one here, where nobody sees it go.
+            # it doesn't. One that still carries something new (a frequency) is kept: accepting
+            # it updates that item (_accepted_repeat). Another strength of a medication isn't
+            # the same item, and a misheard-looking caregiver name never drops one here,
+            # where nobody sees it go.
             found = ProfileService._matching_item(items, list_name, new_value) if isinstance(new_value, dict) else None
             if found and found[1] == "same" and not ProfileService._changed_fields(found[0], new_value, list_name):
                 return None
@@ -1357,17 +1372,18 @@ class ProfileService:
         return items if isinstance(items, list) else []
 
     @staticmethod
-    def _match_kind(list_name: str, a: Dict, b: Dict) -> Optional[str]:
+    def _match_kind(list_name: str, a: Dict, b: Dict, ignore_strength: bool = False) -> Optional[str]:
         """Whether two items of one list are the same thing.
 
         "same": the field that names them matches, with case, spacing and punctuation
         ignored, and for named things also what's in parentheses ("Acetaminophen (Tylenol)"
         is Tylenol), a strength or pill form in a medication's name ("Ibuprofen 600 mg
         tablet" is Ibuprofen) and a provider's title and credentials ("Dr. Avery Patel" is
-        "Avery Patel, MD"). Two medication names that both state a strength must state the
-        same one (someone can take Levothyroxine 100 mcg and 25 mcg), and a release form is
-        part of the name (Metformin ER is not Metformin). Events also need dates that don't
-        differ: the same kind of visit on two dates is two events.
+        "Avery Patel, MD"). Two medications that both state a strength, in the name or the
+        dose, must state the same one (unless `ignore_strength`): someone can take
+        Levothyroxine 100 mcg and 25 mcg, and a changed dose comes as an edit of the listed
+        item. A release form is part of the name (Metformin ER is not Metformin). Events
+        also need dates that don't differ: the same kind of visit on two dates is two events.
         "variant": a caregiver with the same relationship whose name looks misheard ("Priya"
         and "Preya", or "Priya Shah"). People only: a drug one letter off can be another drug.
         None: different things.
@@ -1380,8 +1396,8 @@ class ProfileService:
             main_b, inner_b = _name_keys(list_name, b.get(primary))
             if not main_a or not main_b:
                 return None
-            if list_name == "medications":
-                strengths_a, strengths_b = _strengths(a.get(primary)), _strengths(b.get(primary))
+            if list_name == "medications" and not ignore_strength:
+                strengths_a, strengths_b = _stated_strengths(a), _stated_strengths(b)
                 if strengths_a and strengths_b and strengths_a != strengths_b:
                     return None
             if main_a == main_b or main_a in inner_b or main_b in inner_a:
@@ -1417,18 +1433,38 @@ class ProfileService:
         return variant
 
     @staticmethod
-    def _missing_fields(existing: Dict, new_item: Optional[Dict]) -> Dict:
-        """The fields of `new_item` that `existing` has no value for."""
-        return {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
-                if k != "id" and v not in _EMPTY and existing.get(k) in _EMPTY}
+    def _missing_fields(existing: Dict, new_item: Optional[Dict], list_name: Optional[str] = None) -> Dict:
+        """The fields of `new_item` that `existing` has no value for. For medications that
+        includes a strength only the new name states, carried as the name."""
+        fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
+                  if k != "id" and v not in _EMPTY and existing.get(k) in _EMPTY}
+        if list_name == "medications" and new_item and (name := _strength_only_in_name(existing, new_item)):
+            fields["name"] = name
+        return fields
 
     @staticmethod
     def _changed_fields(existing: Dict, new_item: Optional[Dict], list_name: str) -> Dict:
         """The fields of `new_item` that say something `existing` doesn't: missing there, or
-        different. The name stays as it is ("Ibuprofen" doesn't become "Ibuprofen 600 mg")."""
+        different. The name stays as it is ("Acetaminophen (Tylenol)" doesn't become
+        "Tylenol"), except a medication name stating a strength the item gives nowhere: a
+        listed "Levothyroxine" becomes "Levothyroxine 100 mcg"."""
         primary = PRIMARY_FIELDS.get(list_name)
-        return {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
-                if k not in ("id", primary) and v not in _EMPTY and not ProfileService._same(existing.get(k), v)}
+        fields = {k: copy.deepcopy(v) for k, v in (new_item or {}).items()
+                  if k not in ("id", primary) and v not in _EMPTY and not ProfileService._same(existing.get(k), v)}
+        if list_name == "medications" and new_item and (name := _strength_only_in_name(existing, new_item)):
+            fields["name"] = name
+        return fields
+
+    @staticmethod
+    def _listed_at_other_strength(items: Any, new_item: Dict) -> Optional[Dict]:
+        """A listed medication that `new_item` names at another strength (Lisinopril 10 mg,
+        for an add of Lisinopril 20 mg). The add stays its own medication; Talk says so."""
+        for item in items if isinstance(items, list) else []:
+            if (isinstance(item, dict)
+                    and ProfileService._match_kind("medications", item, new_item) is None
+                    and ProfileService._match_kind("medications", item, new_item, ignore_strength=True) == "same"):
+                return item
+        return None
 
     @staticmethod
     def _as_edit(change: Dict, existing: Dict, list_name: str, fields: Dict) -> Optional[Dict]:
@@ -1485,8 +1521,13 @@ class ProfileService:
         waiting for review. One rule for every section and every source (AI updates and Talk):
 
         - An add of something the profile has becomes an edit of that item carrying only
-          what's new (a new dose), or is skipped ("in_profile") when nothing is. A misheard
-          caregiver name ("variant") can only fill in what the item lacks.
+          what's new (a frequency, a strength it gave nowhere), or is skipped ("in_profile")
+          when nothing is. A misheard caregiver name ("variant") can only fill in what the
+          item lacks.
+        - An add of a medication the profile lists at another strength (name or dose) stays
+          its own medication (`other_strength` names the listed one): people take two
+          strengths at once, and as a dose change "Accept all" would replace a real
+          prescription. A changed dose comes as an edit of the listed item.
         - An add of something already waiting is merged into that suggestion, which it
           replaces (new id, so a review screen showing the old one can't accept unseen
           values), or is skipped ("waiting") when it adds nothing.
@@ -1520,7 +1561,9 @@ class ProfileService:
                 if not extra:
                     return Screened("skip", reason="waiting")
                 return Screened("queue", {**change, "new_value": {**copy.deepcopy(waiting), **extra}}, replaces=other)
-            return Screened("queue", change)
+            other_strength = (ProfileService._listed_at_other_strength(
+                ProfileService._items_in(profile_data, list_name), item) if list_name == "medications" else None)
+            return Screened("queue", change, other_strength=other_strength)
 
         reconciled = ProfileService._reconcile_one(profile_data or {}, change)
         if reconciled is None:
@@ -1544,8 +1587,9 @@ class ProfileService:
     def _accepted_repeat(profile_data: Optional[Dict], change: Dict, value: Any) -> Optional[Tuple[Dict, Dict]]:
         """For an add being accepted with `value` that repeats an item the profile has: that
         live item and the fields to write into it. What the person accepted wins over what
-        the item says ("Lisinopril 20 mg" accepted over 10 mg), except that a misheard
-        caregiver name only fills gaps. The name itself is never rewritten."""
+        the item says ("once daily" accepted over "twice daily"), except that a misheard
+        caregiver name only fills gaps. The name is rewritten only to add a medication
+        strength the item gave nowhere. Another strength isn't a repeat (`_match_kind`)."""
         if change.get("change_type") != "add":
             return None
         list_name = ProfileService._list_name(change, value)
@@ -1566,8 +1610,9 @@ class ProfileService:
         written in one go (a new or regenerated profile): the first gains what the repeat
         adds. Nobody reviews this profile, so only a plain repeat is merged: one that names
         the same thing ("same", never a misheard-looking caregiver name) and disagrees with
-        nothing the first says. Anything else stays as its own item, for the person to see.
-        Returns how many were merged."""
+        nothing the first says (a strength only its name states counts as filling a gap).
+        Anything else stays as its own item, for the person to see. Returns how many were
+        merged."""
         merged = 0
         lists = [(name, profile_data.get(name)) for name in PRIMARY_FIELDS if name not in PREFERENCES_ARRAY_FIELDS]
         preferences = profile_data.get("preferences")
@@ -1580,7 +1625,7 @@ class ProfileService:
             for item in items:
                 found = ProfileService._matching_item(kept, list_name, item) if isinstance(item, dict) else None
                 if found and found[1] == "same":
-                    missing = ProfileService._missing_fields(found[0], item)
+                    missing = ProfileService._missing_fields(found[0], item, list_name)
                     if ProfileService._changed_fields(found[0], item, list_name).keys() <= missing.keys():
                         found[0].update(missing)
                         merged += 1

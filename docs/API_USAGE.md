@@ -430,10 +430,13 @@ same thing when the field that names them matches with case, spacing and punctua
 ignored. For caregivers, providers, medications, conditions and allergies, a name in
 parentheses also matches ("Acetaminophen (Tylenol)" = Tylenol), and so does a medication
 with its strength or pill form ("Ibuprofen 600 mg tablet" = Ibuprofen), or a provider with a
-title or credentials ("Dr. Avery Patel" = "Avery Patel, MD"). Events also need dates that
+title or credentials ("Dr. Avery Patel" = "Avery Patel, MD"). A release form is part of a
+medication's name (Metformin ER is not Metformin), and two medications that state different
+strengths, in the name or the `dose`, are two medications. Events also need dates that
 don't differ.
 - A suggested `add` of something already in the profile becomes an `edit` carrying only
-  what's new, or is dropped.
+  what's new, or is dropped. A strength that only the new name states counts as new: the
+  `edit` renames the item ("Levothyroxine" → "Levothyroxine 100 mcg").
 - An `add` of something already waiting is merged into the waiting change, which gets a new
   `id`, so a review screen can't accept values it didn't show.
 - An `edit` or `delete` that changes nothing is dropped, and so is one whose item is gone.

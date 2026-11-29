@@ -837,7 +837,8 @@ CRITICAL - AVOID DUPLICATES:
 - Before suggesting a new item, check if something similar already exists in the profile OR is already waiting for review
 - Name variations are the SAME entity: "Dr. Patel" = "Avery Patel, MD" = "Patel"
 - Names from voice conversations and recordings are often spelled differently from typed ones: a wife called "Priya" in one place and "Preya" in another is one person
-- A medication is the same medication with or without its strength, form or brand in the name: "Ibuprofen 600 mg tablet" and "Acetaminophen (Tylenol)" are the ibuprofen and Tylenol already listed. A new dose or frequency is an edit of that medication
+- A medication is the same medication with or without its brand or the word "tablet" or "capsule" in the name: "Acetaminophen (Tylenol)" is the Tylenol already listed, and "Ibuprofen 600 mg tablet" is the ibuprofen already listed unless that one states another strength. A release form is part of the name: Metformin ER is not Metformin, and Bupropion SR is not Bupropion XL
+- If the dose or frequency of a listed medication changed, suggest an edit of that item. Suggest adding a medication only when it isn't listed, or for another strength taken alongside a listed one (Levothyroxine 100 mcg and 25 mcg)
 - This applies to every section: caregivers, providers, conditions, medications, allergies, events, the preferences lists, patient details, emergency_instructions and additional_notes
 - If an entity exists, suggest an UPDATE (change_type: "edit"), not a new addition
 - NEVER repeat a suggestion that is already waiting for review, and never suggest an edit that matches what the profile already says. Once the person accepts a suggestion, it is in the profile and later activity can update it

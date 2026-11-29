@@ -677,6 +677,10 @@ def test_repeats_are_recognised_in_every_list():
     assert kind("medications", "Levothyroxine 100 mcg", "Levothyroxine 25 mcg") is None   # two strengths at once
     assert kind("medications", "Levothyroxine 100 mcg", "levothyroxine") == "same"
     assert kind("medications", "Vitamin D 1,000 IU", "Vitamin D 1000 IU") == "same"
+    # A strength in the dose counts too: two doses of one drug can be two prescriptions.
+    assert kind("medications", "Levothyroxine", "Levothyroxine", a={"dose": "100 mcg"}, b={"dose": "25 mcg"}) is None
+    assert kind("medications", "Lisinopril", "Lisinopril 10 mg tablet", a={"dose": "10 mg"}) == "same"
+    assert kind("medications", "Lisinopril", "lisinopril", a={"dose": "10 mg"}, b={"frequency": "daily"}) == "same"
     assert kind("medications", "Acetaminophen (Tylenol)", "Tylenol") == "same"
     assert kind("medications", "Oxycodone-acetaminophen 5/325 mg (Percocet)", "Percocet") == "same"
     assert kind("medications", "Tylenol #3", "Tylenol") is None               # a number without a unit is the name
@@ -730,6 +734,9 @@ def test_talk_doesnt_suggest_a_caregiver_twice(client, db, alice, talk_on):
 
 
 def test_talk_turns_a_repeated_medication_into_an_update(client, db, alice, talk_on):
+    """An add of a listed medication becomes an update carrying what's new. Another strength
+    is a medication of its own, and the model is told which listed one it sits beside: as a
+    dose change, "Accept all" would replace a prescription the person still takes."""
     empty_profile(db, alice)   # Lisinopril 10 mg, id med_abc123
     _talk_id, token = live_call(db, alice)
 
@@ -738,15 +745,18 @@ def test_talk_turns_a_repeated_medication_into_an_update(client, db, alice, talk
             "section": "medications", "change_type": change_type, "item_id": item_id,
             "new_value": value, "reasoning": "x"})
 
-    text, is_error = suggest("add", {"name": "Lisinopril 20 mg tablet", "dose": "20 mg"})
+    text, is_error = suggest("add", {"name": "Lisinopril 10 mg tablet", "frequency": "once daily"})
     assert not is_error and "suggested as an update" in text
     assert suggest("add", {"name": "lisinopril", "dose": "10 mg"})[1] is True           # what it already says
     assert suggest("edit", {"dose": "10 mg"}, "med_abc123")[1] is True                  # same
-    assert suggest("edit", {"dose": "20 mg"}, "med_abc123")[1] is True                  # already waiting
+    assert suggest("edit", {"frequency": "once daily"}, "med_abc123")[1] is True        # already waiting
+    text, is_error = suggest("add", {"name": "Lisinopril", "dose": "20 mg"})
+    assert not is_error and "another strength (item id med_abc123)" in text and "separate medication" in text
     db.expire_all()
-    (change,) = db.query(Profile).filter(Profile.session_id == alice.session_id).one().pending_changes
-    assert change["change_type"] == "edit" and change["item_id"] == "med_abc123"
-    assert change["new_value"] == {"id": "med_abc123", "dose": "20 mg"}
+    update, separate = db.query(Profile).filter(Profile.session_id == alice.session_id).one().pending_changes
+    assert update["change_type"] == "edit" and update["item_id"] == "med_abc123"
+    assert update["new_value"] == {"id": "med_abc123", "frequency": "once daily"}
+    assert separate["change_type"] == "add" and separate["new_value"] == {"name": "Lisinopril", "dose": "20 mg"}
 
 
 def test_accepting_two_suggestions_for_one_item_adds_it_once(client, db, alice):
@@ -758,9 +768,12 @@ def test_accepting_two_suggestions_for_one_item_adds_it_once(client, db, alice):
          "new_value": {"name": "Priya Shah", "relationship": "Wife", "contact_info": "(555) 555-0123"}},
         list_add("med00001", "medications", {"name": "Ibuprofen", "dose": "600 mg"}),
         list_add("med00002", "medications", {"name": "Ibuprofen 600 mg tablet", "frequency": "every 6 hours"}),
-        list_add("med00003", "medications", {"name": "Lisinopril", "dose": "20 mg"}),
+        list_add("med00003", "medications", {"name": "Lisinopril", "frequency": "twice daily"}),
+        list_add("med00004", "medications", {"name": "Lisinopril 10 mg tablet", "frequency": "once daily"}),
+        list_add("med00005", "medications", {"name": "Lisinopril", "dose": "20 mg"}),
     ])
-    decisions = {c: "accept" for c in ("first001", "second01", "third001", "med00001", "med00002", "med00003")}
+    decisions = {c: "accept" for c in ("first001", "second01", "third001", "med00001", "med00002", "med00003",
+                                       "med00004", "med00005")}
     applied = client.post(f"/api/profile/{alice.session_id}/pending-changes/review",
                           json={"decisions": decisions}, headers=alice.auth_headers(client))
     assert applied.status_code == 200, applied.text
@@ -769,8 +782,10 @@ def test_accepting_two_suggestions_for_one_item_adds_it_once(client, db, alice):
     # The first one accepted stays as it was; a repeat only fills in what it lacked.
     assert caregiver["name"] == "Priya" and caregiver["role"] == "Provides care at home"
     assert caregiver["contact_info"] == "(555) 555-0123"
-    lisinopril, ibuprofen = data["medications"]
-    assert lisinopril["name"] == "Lisinopril" and lisinopril["dose"] == "20 mg"   # what was accepted wins
+    lisinopril, ibuprofen, lisinopril_20 = data["medications"]
+    assert lisinopril["name"] == "Lisinopril" and lisinopril["dose"] == "10 mg"
+    assert lisinopril["frequency"] == "once daily"                                 # what was accepted last wins
+    assert lisinopril_20["name"] == "Lisinopril" and lisinopril_20["dose"] == "20 mg"   # another strength
     assert ibuprofen["name"] == "Ibuprofen" and ibuprofen["dose"] == "600 mg"
     assert ibuprofen["frequency"] == "every 6 hours"
     assert applied.json()["pending_changes"] == []
@@ -827,6 +842,7 @@ def test_a_profile_update_doesnt_repeat_anything(db, alice, monkeypatch):
         {**edit("medications", "med_abc123", None), "change_type": "delete"},  # 13 a delete
         {**edit("medications", "med_abc123", None), "change_type": "delete"},  # 14 the same delete again
         edit("medications", "med_gone99", {"dose": "5 mg"}),                     # 15 item isn't there
+        list_add(None, "medications", {"name": "Lisinopril", "dose": "40 mg"}),  # 16 another strength
     ]
     prompts = []
 
@@ -848,6 +864,7 @@ def test_a_profile_update_doesnt_repeat_anything(db, alice, monkeypatch):
         ("add", "events", None, {"event_type": "er_visit", "description": "ER visit for ankle injury",
                                  "date": "2026-12-02"}),
         ("delete", "medications", "med_abc123", None),
+        ("add", "medications", None, {"name": "Lisinopril", "dose": "40 mg"}),
     ]
 
 
@@ -911,13 +928,38 @@ def test_a_manual_edit_drops_only_suggestions_it_made_redundant():
         "caregivers": [{"id": "car_abc123", "name": "Priya", "relationship": "Wife"}],
     }
     pending = [
-        list_add("newdose1", "medications", {"name": "Lisinopril", "dose": "20 mg"}),   # a new dose: kept
+        list_add("newdose1", "medications", {"name": "Lisinopril", "dose": "20 mg"}),   # another strength: kept
         list_add("samedose", "medications", {"name": "lisinopril", "dose": "10 mg"}),  # nothing new: dropped
         list_add("metfor01", "medications", {"name": "Metformin ER"}),                  # another drug: kept
         caregiver_add("preya001", "Preya", "wife", None),                              # maybe someone else: kept
     ]
     kept = ProfileService._reconcile_pending_changes(profile_data, pending)
     assert [c["id"] for c in kept] == ["newdose1", "metfor01", "preya001"]
+
+
+def test_a_strength_written_only_in_the_name_is_kept():
+    """Names are compared without their strength, and the name of a repeat was never
+    copied, so "Levothyroxine 100 mcg" suggested for a listed "Levothyroxine" (no dose)
+    was dropped as saying nothing new, and the strength with it."""
+    from app.services.profile_service import ProfileService
+
+    profile_data = {"medications": [{"id": "med_levo01", "name": "Levothyroxine"}]}
+    add = list_add("levo0100", "medications", {"name": "Levothyroxine 100 mcg"})
+
+    screened = ProfileService.screen_suggestion(profile_data, [], add)              # Talk and AI updates
+    assert screened.action == "queue" and screened.change["change_type"] == "edit"
+    assert screened.change["new_value"] == {"id": "med_levo01", "name": "Levothyroxine 100 mcg"}
+    assert [c["id"] for c in ProfileService._reconcile_pending_changes(profile_data, [add])] == ["levo0100"]
+    existing, fields = ProfileService._accepted_repeat(profile_data, add, add["new_value"])   # accepting it
+    assert existing is profile_data["medications"][0] and fields == {"name": "Levothyroxine 100 mcg"}
+
+    new_profile = {"medications": [{"name": "Levothyroxine"}, {"name": "Levothyroxine 100 mcg", "frequency": "daily"}]}
+    assert ProfileService._collapse_repeats(new_profile) == 1
+    assert new_profile["medications"] == [{"name": "Levothyroxine 100 mcg", "frequency": "daily"}]
+
+    # When the listed one already states it (here in its dose), the name says nothing new.
+    with_dose = {"medications": [{"id": "med_levo01", "name": "Levothyroxine", "dose": "100 mcg"}]}
+    assert ProfileService.screen_suggestion(with_dose, [], add).reason == "in_profile"
 
 
 def test_profile_logs_carry_no_health_content(db, alice, monkeypatch, caplog):

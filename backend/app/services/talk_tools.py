@@ -678,15 +678,19 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
     # The same rule as AI updates (ProfileService.screen_suggestion): a repeat of what's in
     # the profile or already waiting becomes an update carrying only what's new, joins the
     # waiting suggestion, or is refused. A misheard-looking caregiver name counts as a repeat;
-    # a medication with another stated strength or release form (ER, XL…) doesn't. The same
-    # caregiver was suggested twice and accepted twice (Nov 27, 2026).
+    # a medication with another strength (in its name or dose) or release form (ER, XL…)
+    # doesn't, and the model is told which listed one it sits beside. The same caregiver was
+    # suggested twice and accepted twice (Nov 27, 2026).
     pending = list(profile.pending_changes or [])
     where = "in the app for when they're parked." if ctx.driving else "in the Health Profile screen."
     screened = ProfileService.screen_suggestion(data, pending, change)
+    def item_ref(item: Optional[Dict]) -> str:
+        item_id = (item or {}).get("id")
+        return f" (item id {item_id})" if isinstance(item_id, str) and re.fullmatch(r"[\w-]{1,64}", item_id) else ""
+
     if screened.action == "skip":
         if screened.reason == "in_profile":
-            existing_id = (screened.match or {}).get("id")
-            ref = f" (item id {existing_id})" if isinstance(existing_id, str) and re.fullmatch(r"[\w-]{1,64}", existing_id) else ""
+            ref = item_ref(screened.match)
             raise ToolError(f"That is already in the Health Profile{ref}, with nothing new to add. "
                             "Tell the person it's already there; don't suggest it again.")
         if screened.reason == "waiting":
@@ -699,6 +703,10 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
         note = "A suggestion for this was already waiting; that suggestion now includes it. "
     elif screened.match is not None:
         note = "It is already in the Health Profile, so this was suggested as an update to that item. "
+    elif screened.other_strength is not None:
+        note = (f"The Health Profile also lists this medication at another strength{item_ref(screened.other_strength)}, "
+                "so this was suggested as a separate medication, not a dose change. Tell the person both "
+                "strengths will be listed. If the new one replaces that one, also suggest deleting that item. ")
 
     # The change's shape is fine; now its values. `new_value` is free-form, and accepting
     # e.g. an integer age would store a profile that no longer validates on read.
@@ -838,8 +846,10 @@ TOOLS: Dict[str, tuple] = {
     ),
     "suggest_profile_change": (
         "Queue a Health Profile change for the person to review later in the app. It is never applied directly. "
-        "For edit/delete of a list item give the item's id from get_health_profile. new_value is an object "
-        "of fields (or text for emergency_instructions / additional_notes).",
+        "For edit/delete of a list item give the item's id from get_health_profile. A changed dose of a listed "
+        "medication is an edit of that item; add a medication only when it isn't listed, or for another "
+        "strength taken alongside a listed one. new_value is an object of fields (or text for "
+        "emergency_instructions / additional_notes).",
         _schema(
             {"section": {"type": "string", "enum": list(PROFILE_SECTIONS)},
              "change_type": {"type": "string", "enum": ["add", "edit", "delete"]},

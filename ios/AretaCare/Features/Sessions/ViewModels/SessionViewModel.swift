@@ -50,25 +50,29 @@ final class SessionViewModel {
 
     // MARK: - Fetch Sessions
 
+    /// Whether the account that asked for a list is still the one signed in. A list is
+    /// whoever was signed in when it was asked for: offline, a request waits up to 10
+    /// minutes, and if another account signed in meanwhile, showing that list or pruning by
+    /// it would delete that account's recordings waiting to upload.
+    private func stillSignedIn(as userId: String) -> Bool {
+        AuthManager.shared.isAuthenticated && AuthManager.shared.currentUser?.id == userId
+    }
+
     func fetchSessions() async {
-        let requestedBy = AuthManager.shared.currentUser?.id
+        // Every caller runs signed in (`currentUser` is set before `isAuthenticated`).
+        guard let requestedBy = AuthManager.shared.currentUser?.id else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
         do {
             let fetched: [SessionResponse] = try await APIClient.shared.get(APIEndpoints.Sessions.base)
-            // The list is whoever was signed in when it was asked for. Offline, a request
-            // waits up to 10 minutes; if another account signed in meanwhile, showing this
-            // list or pruning by it would delete that account's recordings waiting to upload.
-            if let requestedBy, AuthManager.shared.currentUser?.id != requestedBy { return }
+            guard stillSignedIn(as: requestedBy) else { return }
             sessions = fetched
 
             // A recording kept after a failed upload can only go to a care session the
             // user still has; anything else (or another user's) is dropped.
-            if let userId = AuthManager.shared.currentUser?.id {
-                PendingRecordingStore.shared.prune(userId: userId, validSessionIds: Set(fetched.map(\.id)))
-            }
+            PendingRecordingStore.shared.prune(userId: requestedBy, validSessionIds: Set(fetched.map(\.id)))
 
             // If no current session selected, restore using priority:
             // 1. A choice made since this process started (on the phone or in CarPlay)
@@ -117,10 +121,12 @@ final class SessionViewModel {
     /// session. Re-fetches the list (the revoked session is gone server-side),
     /// moves off it if it was current, and surfaces a non-fatal banner.
     func handleSessionAccessRevoked() async {
+        guard let requestedBy = AuthManager.shared.currentUser?.id else { return }
         let previousId = currentSession?.id
 
         do {
             let fetched: [SessionResponse] = try await APIClient.shared.get(APIEndpoints.Sessions.base)
+            guard stillSignedIn(as: requestedBy) else { return }
             sessions = fetched
 
             if let previousId, !fetched.contains(where: { $0.id == previousId }) {
@@ -266,12 +272,14 @@ final class SessionViewModel {
     // MARK: - Session Color
 
     private func autoAssignColors() async {
+        guard let requestedBy = AuthManager.shared.currentUser?.id else { return }
         do {
             let _: AutoAssignColorsResponse = try await APIClient.shared.post(
                 APIEndpoints.Sessions.autoAssignColors
             )
             // Re-fetch sessions to pick up the assigned colors
             let fetched: [SessionResponse] = try await APIClient.shared.get(APIEndpoints.Sessions.base)
+            guard stillSignedIn(as: requestedBy) else { return }
             sessions = fetched
             if let current = currentSession {
                 currentSession = fetched.first { $0.id == current.id } ?? currentSession
