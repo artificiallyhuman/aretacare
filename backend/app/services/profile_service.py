@@ -1627,6 +1627,22 @@ class ProfileService:
         return ("field", section, None if not field or field == section else field)
 
     @staticmethod
+    def _as_item_edit(change: Dict) -> Dict:
+        """An edit of one field of a list item (field_path "medications.med_123.dose", new
+        value "20 mg") as an edit of the item carrying that field ({"dose": "20 mg"}), the
+        shape every other list edit has. Two edits of one item are merged, and as plain
+        values the later one replaced the earlier, so a waiting dose change vanished under
+        a frequency change. Anything else is returned as it is."""
+        list_name = ProfileService._list_name(change)
+        value = change.get("new_value")
+        item_id = change.get("item_id")
+        parts = (change.get("field_path") or "").split(".")
+        if (change.get("change_type") != "edit" or not list_name or list_name in PREFERENCES_ARRAY_FIELDS
+                or not item_id or isinstance(value, dict) or len(parts) != 3 or parts[:2] != [list_name, item_id]):
+            return change
+        return {**change, "field_path": f"{list_name}.{item_id}", "new_value": {parts[2]: value}}
+
+    @staticmethod
     def _merged(older: Any, newer: Any) -> Any:
         """Two proposed values for one target as one: the newer wins, a null in it is "unknown"."""
         if isinstance(older, dict) and isinstance(newer, dict):
@@ -1696,7 +1712,7 @@ class ProfileService:
                               if list_name == "medications" else None)
             return Screened("queue", change, other_strength=other_strength)
 
-        reconciled = ProfileService._reconcile_one(profile_data or {}, change)
+        reconciled = ProfileService._reconcile_one(profile_data or {}, ProfileService._as_item_edit(change))
         if reconciled is None:
             return Screened("skip", reason="no_change")
         target = ProfileService._target(reconciled)
@@ -1708,8 +1724,9 @@ class ProfileService:
                 continue  # an edit and a delete of one item are both the person's to decide
             if is_delete:
                 return Screened("skip", reason="waiting")
-            merged = ProfileService._merged(other.get("new_value"), reconciled.get("new_value"))
-            if ProfileService._same_value(merged, other.get("new_value")):
+            waiting = ProfileService._as_item_edit(other).get("new_value")
+            merged = ProfileService._merged(waiting, reconciled.get("new_value"))
+            if ProfileService._same_value(merged, waiting):
                 return Screened("skip", reason="waiting")
             return Screened("queue", {**reconciled, "new_value": merged}, replaces=other)
         return Screened("queue", reconciled)

@@ -979,6 +979,34 @@ def test_a_strength_written_only_in_the_name_is_kept():
     assert ProfileService.screen_suggestion(with_dose, [], add).reason == "in_profile"
 
 
+def test_two_edits_of_one_item_keep_both_changes():
+    """Two waiting edits of one list item are merged. An edit of a single field
+    ("medications.med_abc123.dose" = "20 mg") was merged as a plain value, so a later
+    frequency edit replaced the waiting dose change before anyone saw it."""
+    from app.services.profile_service import ProfileService
+
+    profile_data = {"medications": [{"id": "med_abc123", "name": "Lisinopril", "dose": "10 mg"}]}
+
+    def edit(change_id, value, field=None):
+        return {"id": change_id, "change_type": "edit", "section": "medications", "item_id": "med_abc123",
+                "field_path": "medications.med_abc123" + (f".{field}" if field else ""),
+                "old_value": None, "new_value": value, "reasoning": "x"}
+
+    cases = [
+        (edit("dose0001", "20 mg", "dose"), edit("freq0001", "once daily", "frequency")),   # field, field
+        (edit("dose0001", "20 mg", "dose"), edit("freq0001", {"frequency": "once daily"})),  # field, item
+        (edit("dose0001", {"dose": "20 mg"}), edit("freq0001", "once daily", "frequency")),  # item, field
+    ]
+    for waiting, new in cases:
+        screened = ProfileService.screen_suggestion(profile_data, [waiting], new)
+        assert screened.action == "queue" and screened.replaces is waiting
+        change = screened.change
+        assert change["field_path"] == "medications.med_abc123"
+        assert {k: v for k, v in change["new_value"].items() if k != "id"} == {"dose": "20 mg", "frequency": "once daily"}
+        (medication,) = ProfileService.preview_change(profile_data, change)["medications"]
+        assert medication["dose"] == "20 mg" and medication["frequency"] == "once daily"
+
+
 def test_reading_a_strength_takes_one_pass():
     """Medication names are user input. The old strength pattern backtracked: 40 KB of "9,"
     took 14 s, and the time grew with the square of the length (CodeQL py/polynomial-redos)."""
@@ -1966,11 +1994,13 @@ def test_a_dropping_sideband_still_honours_end_and_the_time_limit(monkeypatch):
 
 # --- a one-tap start that the assistant doesn't open on its own ----------------
 
-def run_sideband_with_script(monkeypatch, script, opening, surface="app", row_surface="app"):
+def run_sideband_with_script(monkeypatch, script, opening, surface="app", row_surface="app", failing_sends=0):
     """A sideband fed `script`: (seconds after the previous event, event type) pairs, then
-    the call closes; each flush finds the row's surface is `row_surface`. Returns the
+    the call closes; each flush finds the row's surface is `row_surface`. The first
+    `failing_sends` instructions fail as a dropped connection would. Returns the
     instructions it sent to OpenAI."""
     sent = []
+    failures_left = {"n": failing_sends}
     clock = {"now": 1000.0}
     events = list(script)
     audio = base64.b64encode(b"\x00\x00" * 240).decode()
@@ -2002,12 +2032,23 @@ def run_sideband_with_script(monkeypatch, script, opening, surface="app", row_su
             return json.dumps(event)
 
         async def send(self, message):
-            sent.append(json.loads(message))
+            payload = json.loads(message)
+            if payload.get("type") == "session.instructions.append" and failures_left["n"]:
+                failures_left["n"] -= 1
+                raise ConnectionError("dropped")
+            sent.append(payload)
 
     async def fake_finalize(talk_id, *, recorder=None, **_kwargs):
         if recorder is not None:
             recorder.cleanup()
 
+    if failing_sends:
+        real_sleep = asyncio.sleep
+
+        async def no_wait(_seconds):  # the reconnect back-off
+            await real_sleep(0)
+
+        monkeypatch.setattr(talk_service.asyncio, "sleep", no_wait)
     monkeypatch.setattr(talk_service, "time", FakeTime)
     monkeypatch.setattr(talk_service.websockets, "connect", lambda *a, **k: ScriptedSocket())
     monkeypatch.setattr(talk_service, "finalize_talk", fake_finalize)
@@ -2037,6 +2078,17 @@ def test_a_call_that_moves_to_the_car_gets_the_driving_rules_once(monkeypatch):
     assert run_sideband_with_script(monkeypatch, script, opening=None, surface="carplay",
                                     row_surface="carplay") == []
     assert run_sideband_with_script(monkeypatch, script, opening=None) == []
+
+
+def test_instructions_that_fail_to_send_go_out_on_the_next_connection(monkeypatch):
+    """A failed send used to be swallowed and counted as sent: a phone call moved to the
+    car kept the phone's rules, and a one-tap start could stay silent."""
+    script = [(0.1, PHONE_AUDIO)] + [(1.0, PERSON_SPEAKS)] * 12
+    sent = run_sideband_with_script(monkeypatch, script, opening=None, row_surface="carplay", failing_sends=1)
+    assert [m["content"] for m in sent] == [ai_config.TALK_DRIVING_HANDOFF]
+    script = [(0.1, PHONE_AUDIO)] + [(0.5, PHONE_AUDIO)] * 10
+    nudges = run_sideband_with_script(monkeypatch, script, opening="catch_up", failing_sends=1)
+    assert [m["content"] for m in nudges] == [ai_config.TALK_OPENING_NUDGE]
 
 
 def test_a_one_tap_start_is_nudged_when_the_assistant_waits(monkeypatch):

@@ -888,6 +888,13 @@ async def _send(ws, payload: dict) -> None:
         await ws.send(json.dumps(payload))
 
 
+async def _send_or_reconnect(ws, payload: dict) -> None:
+    """For a message the call depends on (the opening nudge, the driving rules, the wrap-up
+    warning): a failed send raises into the reconnect loop instead of being swallowed, so
+    the caller marks it sent only once it went out, and the next connection sends it."""
+    await ws.send(json.dumps(payload))
+
+
 def _opening_nudge_due(state: dict) -> float:
     """When a one-tap start whose assistant hasn't been heard yet gets nudged (monotonic
     seconds). Called once the phone's audio has arrived."""
@@ -1045,29 +1052,30 @@ async def _run_sideband(
                 await request_close(ws, "silence")
             elif (not state["warned"] and max_seconds > 2 * WRAP_UP_WARNING_SECONDS
                   and elapsed >= max_seconds - WRAP_UP_WARNING_SECONDS):
-                state["warned"] = True
-                await _send(ws, {
+                await _send_or_reconnect(ws, {
                     "type": "session.instructions.append", "delegation_id": None,
                     "content": "About one minute remains in this conversation. At the next natural "
                                "pause, tell the person and help them wrap up.",
                 })
+                state["warned"] = True
             if (opening and not state["nudged"] and state["close_sent_at"] is None
                     and state["phone_audio_at"] is not None
                     and not state["assistant_heard"] and not state["user_spoke"]
                     and now >= _opening_nudge_due(state)):
                 # OpenAI's documented way to make a running session say something now.
-                state["nudged"] = True
                 repeat = state["unheard_output_at"] is not None
-                logger.info(f"Talk {talk_id}: the {opening} opening "
-                            f"{'went unheard' if repeat else 'had not started'}; nudging it")
-                await _send(ws, {
+                await _send_or_reconnect(ws, {
                     "type": "session.instructions.append", "delegation_id": None,
                     "content": ai_config.TALK_OPENING_REPEAT if repeat else ai_config.TALK_OPENING_NUDGE,
                 })
+                state["nudged"] = True
+                logger.info(f"Talk {talk_id}: the {opening} opening "
+                            f"{'went unheard' if repeat else 'had not started'}; nudged it")
             await flush()
             if state["driving_due"] and state["close_sent_at"] is None:
-                # Cleared once sent: a dropped connection sends it again after reconnecting.
-                await _send(ws, {
+                # Cleared only once it went out: a failed send raises into the reconnect
+                # loop, and the next connection sends it.
+                await _send_or_reconnect(ws, {
                     "type": "session.instructions.append", "delegation_id": None,
                     "content": ai_config.TALK_DRIVING_HANDOFF,
                 })
