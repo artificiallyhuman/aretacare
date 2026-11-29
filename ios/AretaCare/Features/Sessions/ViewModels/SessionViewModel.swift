@@ -51,12 +51,17 @@ final class SessionViewModel {
     // MARK: - Fetch Sessions
 
     func fetchSessions() async {
+        let requestedBy = AuthManager.shared.currentUser?.id
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
         do {
             let fetched: [SessionResponse] = try await APIClient.shared.get(APIEndpoints.Sessions.base)
+            // The list is whoever was signed in when it was asked for. Offline, a request
+            // waits up to 10 minutes; if another account signed in meanwhile, showing this
+            // list or pruning by it would delete that account's recordings waiting to upload.
+            if let requestedBy, AuthManager.shared.currentUser?.id != requestedBy { return }
             sessions = fetched
 
             // A recording kept after a failed upload can only go to a care session the

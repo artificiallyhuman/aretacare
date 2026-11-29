@@ -124,10 +124,12 @@ _PARENTHESES = re.compile(r"\(([^()]*)\)")
 # unit: a bare number can be part of the name ("Tylenol #3" is not Tylenol).
 _STRENGTH = re.compile(
     r"(?<![\w.])\d+(?:[.,/]\d+)*\s*(?:mg|mcg|µg|ug|g|ml|units?|iu|meq|mmol|%)(?!\w)", re.IGNORECASE)
-# Words for how a medication is made, not which one it is ("Metformin ER tablet"). Inhalers,
-# patches, creams and injections are left out: one drug can be prescribed in two of those.
-_MEDICATION_FORM_WORDS = {"tablet", "tablets", "tab", "tabs", "capsule", "capsules", "cap", "caps", "oral",
-                          "er", "xr", "sr", "xl", "cr", "dr", "ir"}
+# Words for the pill a medication comes as, not which one it is ("Ibuprofen 600 mg tablet").
+# Release forms (ER, XR, SR, XL, CR, DR, IR) are not here: Metformin ER and Metformin, or
+# Bupropion SR and XL, are different products, and switching between them is common.
+# Inhalers, patches, creams and injections are left out: one drug can be prescribed in two
+# of those.
+_MEDICATION_FORM_WORDS = {"tablet", "tablets", "tab", "tabs", "capsule", "capsules", "cap", "caps", "oral"}
 # Credentials after a provider's name. After a comma all of them count ("Avery Patel, MD,
 # PhD"); without one only those that can't be a surname (Do, Pa and Od can).
 _CREDENTIALS = {"md", "do", "np", "pa", "pa-c", "rn", "aprn", "fnp", "fnp-c", "dnp", "phd", "pharmd",
@@ -153,6 +155,14 @@ def _name_key(list_name: str, text: str) -> str:
         while len(words) > 1 and words[-1] in _TRAILING_CREDENTIALS:
             words = words[:-1]
     return " ".join(words)
+
+
+def _strengths(value: Any) -> set:
+    """The strengths written into a medication's name ("100 mcg", "5/325 mg"), spelled one
+    way: lowercase, no spaces, no thousands commas ("1,000 IU" is "1000iu")."""
+    if not isinstance(value, str):
+        return set()
+    return {re.sub(r"\s+|,(?=\d{3}(?!\d))", "", s.lower()) for s in _STRENGTH.findall(value)}
 
 
 def _name_keys(list_name: str, value: Any) -> Tuple[str, set]:
@@ -719,9 +729,11 @@ class ProfileService:
                 try:
                     PendingChange.model_validate(change)
                 except ValidationError as e:
+                    # Locations and error types only: the errors' inputs and the change itself
+                    # carry the proposed medications, conditions and people.
                     logger.warning(
                         f"Dropping malformed AI pending change for session {profile.session_id}: "
-                        f"{e.errors()[:3]} in {change!r:.500}"
+                        f"{[(err.get('loc'), err.get('type')) for err in e.errors()[:3]]}"
                     )
                     continue
 
@@ -819,7 +831,8 @@ class ProfileService:
             except json.JSONDecodeError:
                 pass
 
-        logger.error(f"Failed to parse JSON from AI response: {text[:500]}")
+        # The length only: the reply is the person's health profile.
+        logger.error(f"Failed to parse JSON from AI response ({len(text or '')} chars)")
         raise ValueError("Could not parse JSON from AI response")
 
     @staticmethod
@@ -1182,7 +1195,8 @@ class ProfileService:
         For each change:
         - its target item/field no longer exists        -> dropped (nothing left to change)
         - the proposed values already equal the profile -> dropped (the user did it by hand)
-        - an "add" duplicates an item that now exists   -> dropped
+        - an "add" repeats an item that now exists and
+          says nothing that item doesn't               -> dropped
         - otherwise                                     -> kept, with ``old_value`` refreshed
           to the current data so the review diff is truthful
         A change that cannot be interpreted is kept untouched; reconciliation must
@@ -1249,7 +1263,12 @@ class ProfileService:
         target = next((i for i in items if item_id and i.get("id") == item_id), None)
 
         if change_type == "add":
-            if isinstance(new_value, dict) and ProfileService._matching_item(items, list_name, new_value) is not None:
+            # Dropped only when the profile now has the same item and the add says nothing
+            # it doesn't. One that still carries something new (a new dose) is kept: accepting
+            # it updates that item (_accepted_repeat). A misheard-looking caregiver name
+            # never drops one here, where nobody sees it go.
+            found = ProfileService._matching_item(items, list_name, new_value) if isinstance(new_value, dict) else None
+            if found and found[1] == "same" and not ProfileService._changed_fields(found[0], new_value, list_name):
                 return None
             return change
 
@@ -1345,8 +1364,10 @@ class ProfileService:
         ignored, and for named things also what's in parentheses ("Acetaminophen (Tylenol)"
         is Tylenol), a strength or pill form in a medication's name ("Ibuprofen 600 mg
         tablet" is Ibuprofen) and a provider's title and credentials ("Dr. Avery Patel" is
-        "Avery Patel, MD"). Events also need dates that don't differ: the same kind of visit
-        on two dates is two events.
+        "Avery Patel, MD"). Two medication names that both state a strength must state the
+        same one (someone can take Levothyroxine 100 mcg and 25 mcg), and a release form is
+        part of the name (Metformin ER is not Metformin). Events also need dates that don't
+        differ: the same kind of visit on two dates is two events.
         "variant": a caregiver with the same relationship whose name looks misheard ("Priya"
         and "Preya", or "Priya Shah"). People only: a drug one letter off can be another drug.
         None: different things.
@@ -1359,6 +1380,10 @@ class ProfileService:
             main_b, inner_b = _name_keys(list_name, b.get(primary))
             if not main_a or not main_b:
                 return None
+            if list_name == "medications":
+                strengths_a, strengths_b = _strengths(a.get(primary)), _strengths(b.get(primary))
+                if strengths_a and strengths_b and strengths_a != strengths_b:
+                    return None
             if main_a == main_b or main_a in inner_b or main_b in inner_a:
                 return "same"
             if list_name == "caregivers":
@@ -1538,8 +1563,11 @@ class ProfileService:
     @staticmethod
     def _collapse_repeats(profile_data: Dict) -> int:
         """Merge items that repeat an earlier one in the same list, in every list of a profile
-        written in one go (a new or regenerated profile): the first keeps its values and
-        gains only what the repeat adds. Returns how many were merged."""
+        written in one go (a new or regenerated profile): the first gains what the repeat
+        adds. Nobody reviews this profile, so only a plain repeat is merged: one that names
+        the same thing ("same", never a misheard-looking caregiver name) and disagrees with
+        nothing the first says. Anything else stays as its own item, for the person to see.
+        Returns how many were merged."""
         merged = 0
         lists = [(name, profile_data.get(name)) for name in PRIMARY_FIELDS if name not in PREFERENCES_ARRAY_FIELDS]
         preferences = profile_data.get("preferences")
@@ -1551,11 +1579,13 @@ class ProfileService:
             kept: List[Any] = []
             for item in items:
                 found = ProfileService._matching_item(kept, list_name, item) if isinstance(item, dict) else None
-                if found:
-                    found[0].update(ProfileService._missing_fields(found[0], item))
-                    merged += 1
-                else:
-                    kept.append(item)
+                if found and found[1] == "same":
+                    missing = ProfileService._missing_fields(found[0], item)
+                    if ProfileService._changed_fields(found[0], item, list_name).keys() <= missing.keys():
+                        found[0].update(missing)
+                        merged += 1
+                        continue
+                kept.append(item)
             items[:] = kept
         return merged
 

@@ -671,7 +671,12 @@ def test_repeats_are_recognised_in_every_list():
     assert kind("caregivers", "Priya", "Preya", a={"relationship": "Wife"}, b={"relationship": "Daughter"}) is None
 
     assert kind("medications", "Ibuprofen", "ibuprofen 600 mg tablet") == "same"
-    assert kind("medications", "Metformin ER 500 mg", "Metformin") == "same"
+    assert kind("medications", "Metformin ER", "metformin ER 500 mg tablet") == "same"
+    assert kind("medications", "Metformin ER 500 mg", "Metformin") is None    # a release form is another product
+    assert kind("medications", "Bupropion SR", "Bupropion XL") is None
+    assert kind("medications", "Levothyroxine 100 mcg", "Levothyroxine 25 mcg") is None   # two strengths at once
+    assert kind("medications", "Levothyroxine 100 mcg", "levothyroxine") == "same"
+    assert kind("medications", "Vitamin D 1,000 IU", "Vitamin D 1000 IU") == "same"
     assert kind("medications", "Acetaminophen (Tylenol)", "Tylenol") == "same"
     assert kind("medications", "Oxycodone-acetaminophen 5/325 mg (Percocet)", "Percocet") == "same"
     assert kind("medications", "Tylenol #3", "Tylenol") is None               # a number without a unit is the name
@@ -847,7 +852,9 @@ def test_a_profile_update_doesnt_repeat_anything(db, alice, monkeypatch):
 
 
 def test_a_new_profile_lists_each_item_once(db, alice, monkeypatch):
-    """A new or regenerated profile is written straight from one model reply, with no review."""
+    """A new or regenerated profile is written straight from one model reply, with no review,
+    so only plain repeats are merged: never two things that might both be real (a second
+    person with a similar name, two strengths or release forms of a drug, two doses)."""
     from types import SimpleNamespace
     from app.services.profile_service import ProfileService
 
@@ -863,7 +870,10 @@ def test_a_new_profile_lists_each_item_once(db, alice, monkeypatch):
         "medications": [{"name": "Ibuprofen", "dose": "600 mg"}, {"name": "Ibuprofen 600 mg tablet",
                                                                   "frequency": "every 6 hours"},
                         {"name": "Acetaminophen (Tylenol)"}, {"name": "Tylenol"}, {"name": "Insulin glargine"},
-                        {"name": "Insulin lispro"}],
+                        {"name": "Insulin lispro"},
+                        {"name": "Levothyroxine", "dose": "100 mcg"}, {"name": "Levothyroxine", "dose": "25 mcg"},
+                        {"name": "Metformin"}, {"name": "Metformin ER"},
+                        {"name": "Bupropion SR 150 mg"}, {"name": "Bupropion XL 300 mg"}],
         "allergies": [{"substance": "Penicillin"}, {"substance": "penicillin", "reaction": "Rash"}],
         "events": [{"event_type": "er_visit", "description": "ER visit", "date": "2026-11-20"},
                    {"event_type": "er_visit", "description": "ER visit", "date": "2026-12-02"}],
@@ -877,14 +887,63 @@ def test_a_new_profile_lists_each_item_once(db, alice, monkeypatch):
     monkeypatch.setattr("app.services.profile_service.guarded_responses_create", scripted_model)
     data = asyncio.run(ProfileService._generate_initial_profile(db, profile, {"conversations": []})).profile_data
 
-    assert data["caregivers"] == [{"name": "Priya", "relationship": "Wife", "role": "Provides care at home",
-                                   "contact_info": "(555) 555-0123"}]
+    # A name that looks misheard is left for the person to see: they may be two people.
+    assert data["caregivers"] == [{"name": "Priya", "relationship": "Wife", "role": "Provides care at home"},
+                                  {"name": "Preya", "relationship": "wife", "contact_info": "(555) 555-0123"}]
     assert [p["name"] for p in data["providers"]] == ["Dr. Avery Patel"]
     assert len(data["conditions"]) == 1 and data["allergies"] == [{"substance": "Penicillin", "reaction": "Rash"}]
-    assert [m["name"] for m in data["medications"]] == ["Ibuprofen", "Acetaminophen (Tylenol)", "Insulin glargine",
-                                                        "Insulin lispro"]
+    assert [m["name"] for m in data["medications"]] == [
+        "Ibuprofen", "Acetaminophen (Tylenol)", "Insulin glargine", "Insulin lispro",
+        "Levothyroxine", "Levothyroxine", "Metformin", "Metformin ER", "Bupropion SR 150 mg", "Bupropion XL 300 mg"]
     assert data["medications"][0]["frequency"] == "every 6 hours"
+    assert [m.get("dose") for m in data["medications"][4:6]] == ["100 mcg", "25 mcg"]
     assert len(data["events"]) == 2 and len(data["preferences"]["caregiving_guidelines"]) == 1
+
+
+def test_a_manual_edit_drops_only_suggestions_it_made_redundant():
+    """Editing a section by hand re-checks the waiting suggestions. An add of something the
+    profile has is dropped only when it says nothing new, and never for a name that merely
+    looks like a caregiver's: nobody sees a suggestion go there."""
+    from app.services.profile_service import ProfileService
+
+    profile_data = {
+        "medications": [{"id": "med_abc123", "name": "Lisinopril", "dose": "10 mg"}],
+        "caregivers": [{"id": "car_abc123", "name": "Priya", "relationship": "Wife"}],
+    }
+    pending = [
+        list_add("newdose1", "medications", {"name": "Lisinopril", "dose": "20 mg"}),   # a new dose: kept
+        list_add("samedose", "medications", {"name": "lisinopril", "dose": "10 mg"}),  # nothing new: dropped
+        list_add("metfor01", "medications", {"name": "Metformin ER"}),                  # another drug: kept
+        caregiver_add("preya001", "Preya", "wife", None),                              # maybe someone else: kept
+    ]
+    kept = ProfileService._reconcile_pending_changes(profile_data, pending)
+    assert [c["id"] for c in kept] == ["newdose1", "metfor01", "preya001"]
+
+
+def test_profile_logs_carry_no_health_content(db, alice, monkeypatch, caplog):
+    """Render keeps these logs: a dropped suggestion and an unreadable model reply are logged
+    by where and why, never by what they said."""
+    import logging
+    from types import SimpleNamespace
+    from app.services.profile_service import ProfileService
+
+    empty_profile(db, alice)
+    profile = db.query(Profile).filter(Profile.session_id == alice.session_id).one()
+    malformed = {"id": None, "change_type": "update", "section": "medications", "item_id": None,
+                 "field_path": "medications.new_item", "old_value": None,
+                 "new_value": {"name": "Warfarin", "dose": "5 mg"}, "reasoning": "x"}
+
+    async def scripted_model(*_args, **_kwargs):
+        return SimpleNamespace(output_text=json.dumps({"changes": [malformed]}), usage=None, output=[])
+
+    monkeypatch.setattr("app.services.profile_service.guarded_responses_create", scripted_model)
+    with caplog.at_level(logging.INFO, logger="app.services.profile_service"):
+        asyncio.run(ProfileService._update_existing_profile(db, profile, {"conversations": []}))
+        with pytest.raises(ValueError):
+            ProfileService._parse_json_response("Patient takes Warfarin 5 mg for atrial fibrillation")
+    assert "Dropping malformed AI pending change" in caplog.text
+    assert "Failed to parse JSON from AI response" in caplog.text
+    assert "Warfarin" not in caplog.text and "fibrillation" not in caplog.text
 
 
 def test_a_digest_made_by_voice_notifies_the_others_once(client, db, alice, bob, talk_on, monkeypatch):

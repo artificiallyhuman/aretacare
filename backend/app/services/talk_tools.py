@@ -677,8 +677,9 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
 
     # The same rule as AI updates (ProfileService.screen_suggestion): a repeat of what's in
     # the profile or already waiting becomes an update carrying only what's new, joins the
-    # waiting suggestion, or is refused, misheard caregiver names and medication strengths
-    # included. The same caregiver was suggested twice and accepted twice (Nov 27, 2026).
+    # waiting suggestion, or is refused. A misheard-looking caregiver name counts as a repeat;
+    # a medication with another stated strength or release form (ER, XL…) doesn't. The same
+    # caregiver was suggested twice and accepted twice (Nov 27, 2026).
     pending = list(profile.pending_changes or [])
     where = "in the app for when they're parked." if ctx.driving else "in the Health Profile screen."
     screened = ProfileService.screen_suggestion(data, pending, change)
