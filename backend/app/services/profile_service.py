@@ -6,7 +6,9 @@ import json
 import re
 import uuid
 import time
+import contextlib
 from types import SimpleNamespace
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from datetime import datetime
@@ -20,6 +22,7 @@ from ..models.session import Session as UserSession
 from ..models.user import User
 from ..models.session_collaborator import SessionCollaborator
 from ..core.config import settings
+from ..core.database import engine
 from ..config import ai_config
 from .openai_service import guarded_responses_create, wrap_untrusted, _strip_markdown_images
 
@@ -255,6 +258,14 @@ def _name_keys(list_name: str, value: Any) -> Tuple[str, set]:
 _EMPTY = (None, "", [], {})
 
 
+def _blank(value: Any) -> bool:
+    """A value a suggestion never writes: null, an empty or blank string, an empty list or
+    object. To the AI these mean "unknown"; a suggestion never clears a field (removing an
+    item is a delete). The review screens hide them, so writing one would clear a field
+    without the person seeing it."""
+    return value in _EMPTY or (isinstance(value, str) and not value.strip())
+
+
 class Screened(NamedTuple):
     """What to do with a new profile suggestion (ProfileService.screen_suggestion)."""
     action: str                      # "queue" or "skip"
@@ -381,6 +392,33 @@ class ProfileService:
         return profile
 
     @staticmethod
+    @contextlib.contextmanager
+    def update_lock(session_id: str):
+        """Yields whether this request may update the care session's profile: one update
+        at a time, on every instance. The apps run an update by themselves when the
+        profile is opened with new activity, so two people opening a shared profile at
+        once would both start one (repeats would still be caught, at the cost of a
+        second model call). A session-level advisory lock on its own connection, released
+        afterwards; committed at once so the connection isn't left idle in a transaction
+        through the model call."""
+        key = f"profile_update:{session_id}"
+        conn = engine.connect()
+        acquired = False
+        try:
+            acquired = bool(conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": key}).scalar())
+            conn.commit()
+            yield acquired
+        finally:
+            try:
+                if acquired:
+                    conn.execute(text("SELECT pg_advisory_unlock(hashtext(:key))"), {"key": key})
+                    conn.commit()
+                conn.close()
+            except Exception:
+                # Never return a connection that may still hold the lock to the pool.
+                conn.invalidate()
+
+    @staticmethod
     async def update_profile_from_activity(
         db: Session,
         session_id: str,
@@ -391,9 +429,9 @@ class ProfileService:
 
         This method:
         1. Gets new activity since last profile update
-        2. Uses AI to determine additions and changes
-        3. Applies additions directly
-        4. Adds proposed changes to pending_changes for user approval
+        2. With an empty profile, writes one from it directly (no review; `_collapse_repeats`)
+        3. Otherwise asks the AI for changes and queues every one, additions included, in
+           pending_changes for the person to accept or reject (screened for repeats first)
 
         Args:
             db: Database session
@@ -1076,11 +1114,11 @@ class ProfileService:
                         # "delete"; removing a single field is not something the AI
                         # proposes.
                         for key, value in new_value.items():
-                            if key != "id" and value is not None:
+                            if key != "id" and not _blank(value):
                                 item[key] = value
                         if original_id:
                             item["id"] = original_id
-                    else:
+                    elif not _blank(new_value):
                         field_name = field_path.split(".")[-1]
                         item[field_name] = new_value
                     break
@@ -1156,11 +1194,11 @@ class ProfileService:
                 profile_data[section] = {}
             if change_type in ("add", "edit"):
                 if isinstance(new_value, dict):
-                    # Nulls are "unknown", not "clear" — see _apply_list_change.
+                    # Blanks are "unknown", not "clear" — see _blank.
                     profile_data[section].update(
-                        {k: v for k, v in new_value.items() if v is not None}
+                        {k: v for k, v in new_value.items() if not _blank(v)}
                     )
-                else:
+                elif not _blank(new_value):
                     field_name = field_path.split(".")[-1] if field_path else section
                     profile_data[section][field_name] = new_value
             elif change_type == "delete":
@@ -1318,7 +1356,7 @@ class ProfileService:
         """The keys an accepted add/edit would actually write (nulls are placeholders, never writes)."""
         if not isinstance(new_value, dict):
             return {}
-        return {k: v for k, v in new_value.items() if k != "id" and v is not None}
+        return {k: v for k, v in new_value.items() if k != "id" and not _blank(v)}
 
     @staticmethod
     def _same(current: Any, proposed: Any) -> bool:
@@ -1368,7 +1406,7 @@ class ProfileService:
 
         field_name = field_path.split(".")[-1] if field_path else None
         if field_name:
-            if ProfileService._same(target.get(field_name), new_value):
+            if _blank(new_value) or ProfileService._same(target.get(field_name), new_value):
                 return None
             return {**change, "old_value": copy.deepcopy(target.get(field_name))}
         return change
@@ -1396,7 +1434,7 @@ class ProfileService:
             return {**change, "old_value": {k: copy.deepcopy(current.get(k)) for k in proposed}}
 
         if field_name:
-            if ProfileService._same(current.get(field_name), new_value):
+            if _blank(new_value) or ProfileService._same(current.get(field_name), new_value):
                 return None
             return {**change, "old_value": copy.deepcopy(current.get(field_name))}
         return change
@@ -1646,8 +1684,8 @@ class ProfileService:
     def _merged(older: Any, newer: Any) -> Any:
         """Two proposed values for one target as one: the newer wins, a null in it is "unknown"."""
         if isinstance(older, dict) and isinstance(newer, dict):
-            return {**older, **{k: v for k, v in newer.items() if v is not None}}
-        return older if newer is None else newer
+            return {**older, **{k: v for k, v in newer.items() if not _blank(v)}}
+        return older if _blank(newer) else newer
 
     @staticmethod
     def _same_value(a: Any, b: Any) -> bool:

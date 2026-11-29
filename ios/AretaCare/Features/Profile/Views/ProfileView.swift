@@ -50,16 +50,13 @@ struct ProfileView: View {
                             }
                         }
 
-                        if viewModel.needsUpdate {
+                        // Runs by itself on open; this is for when that failed or new
+                        // activity arrived while the screen was open.
+                        if viewModel.needsUpdate && !viewModel.isCheckingForUpdates {
                             Button {
-                                Task {
-                                    await viewModel.updateProfile(sessionId: sessionId)
-                                    if viewModel.hasPendingChanges {
-                                        showingPendingChanges = true
-                                    }
-                                }
+                                viewModel.checkForUpdatesIfNeeded(sessionId: sessionId)
                             } label: {
-                                Label("Update Profile", systemImage: "arrow.triangle.2.circlepath")
+                                Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
                             }
                         }
 
@@ -104,7 +101,7 @@ struct ProfileView: View {
                 }
             }
         } message: {
-            Text("This will regenerate your entire health profile from your conversations. Any manual edits will be preserved as pending changes.")
+            Text("This deletes your current health profile, including your own edits and any suggestions waiting for review, and builds a new one from your conversations and journal entries. Your edits can't be recovered.")
         }
         .overlay {
             if viewModel.hasPendingChanges {
@@ -178,6 +175,7 @@ struct ProfileView: View {
         .task {
             await viewModel.fetchProfile(sessionId: sessionId)
             await viewModel.checkProfile(sessionId: sessionId)
+            viewModel.checkForUpdatesIfNeeded(sessionId: sessionId)
         }
     }
 
@@ -202,8 +200,8 @@ struct ProfileView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
 
-                if viewModel.needsUpdate && !viewModel.isUpdating {
-                    newActivityBanner
+                if viewModel.isCheckingForUpdates || (viewModel.updateCheckFailed && viewModel.needsUpdate) {
+                    updateCheckRow
                 }
 
                 VStack(spacing: 16) {
@@ -240,6 +238,7 @@ struct ProfileView: View {
         .refreshable {
             await viewModel.fetchProfile(sessionId: sessionId, isRefresh: true)
             await viewModel.checkProfile(sessionId: sessionId)
+            viewModel.checkForUpdatesIfNeeded(sessionId: sessionId)
         }
     }
 
@@ -700,7 +699,7 @@ struct ProfileView: View {
                     Text("No Health Profile Yet")
                         .font(.title3.weight(.bold))
 
-                    Text("To get started, have a few conversations or add some journal entries first. Then tap the button below to generate your profile from that activity. You can update it anytime new information is available.")
+                    Text("To get started, have a few conversations or add some journal entries first. Then tap the button below to generate your profile from that activity. After that, new conversations are checked each time you open it, and anything they add waits for your review.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -740,34 +739,34 @@ struct ProfileView: View {
         }
     }
 
-    // MARK: - Activity Banner
+    // MARK: - Update Check
 
-    private var newActivityBanner: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("New activity available")
-                    .font(.subheadline.weight(.medium))
-                Text(activitySummaryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button("Update") {
-                Task {
-                    await viewModel.updateProfile(sessionId: sessionId)
-                    if viewModel.hasPendingChanges {
-                        showingPendingChanges = true
-                    }
+    /// The automatic check for suggestions (`checkForUpdatesIfNeeded`): a quiet line while it
+    /// runs, and Try Again if it failed. What it finds shows up in the "pending changes"
+    /// button like Talk's suggestions.
+    private var updateCheckRow: some View {
+        HStack(spacing: 8) {
+            if viewModel.isCheckingForUpdates {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Checking recent conversations for profile updates…")
+            } else {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                Text("Couldn't check recent conversations for profile updates.")
+                Spacer(minLength: 4)
+                Button("Try Again") {
+                    viewModel.checkForUpdatesIfNeeded(sessionId: sessionId)
                 }
+                .font(.caption.weight(.semibold))
             }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
-        .padding()
-        .background(Color.blue.opacity(0.08))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .padding(.top, 8)
     }
 
     private var activitySummaryText: String {

@@ -86,9 +86,9 @@ async def update_profile_from_activity(
     """
     Trigger AI update of the profile based on new activity.
 
-    This processes new conversations and journal entries and:
-    - Adds new information directly to the profile
-    - Proposes changes to existing information as pending_changes
+    With no profile yet, writes one from all activity (no review). Otherwise processes new
+    conversations and journal entries since the last update and queues every suggestion,
+    additions included, as pending_changes for the person to accept or reject.
     """
     # Verify user has access to session (owner or collaborator)
     session = db.query(UserSession).filter(UserSession.id == session_id).first()
@@ -99,7 +99,12 @@ async def update_profile_from_activity(
     check_session_access(session, current_user.id, db)
 
     try:
-        profile, updated = await ProfileService.update_profile_from_activity(db, session_id, user_id=current_user.id)
+        with ProfileService.update_lock(session_id) as acquired:
+            if not acquired:
+                # Already being updated (someone else opened it too): its suggestions
+                # arrive with that update. Return the profile as it stands.
+                return await ProfileService.get_or_create_profile(db, session_id)
+            profile, updated = await ProfileService.update_profile_from_activity(db, session_id, user_id=current_user.id)
         return profile
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to update profile. Please try again.")

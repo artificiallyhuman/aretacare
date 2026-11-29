@@ -1007,6 +1007,73 @@ def test_two_edits_of_one_item_keep_both_changes():
         assert medication["dose"] == "20 mg" and medication["frequency"] == "once daily"
 
 
+def test_one_profile_update_at_a_time(client, db, alice, monkeypatch):
+    """The apps update a profile by themselves when it's opened with new activity, so two
+    people opening a shared profile at once would each start one. While one runs, another
+    request returns the profile as it is without a second model call, and the lock is
+    released afterwards."""
+    from app.services.profile_service import ProfileService
+
+    empty_profile(db, alice)
+    calls = []
+
+    async def fake_update(db_session, session_id, user_id=None):
+        calls.append(session_id)
+        return await ProfileService.get_or_create_profile(db_session, session_id), True
+
+    monkeypatch.setattr(ProfileService, "update_profile_from_activity", staticmethod(fake_update))
+    url = f"/api/profile/{alice.session_id}/update"
+    with ProfileService.update_lock(alice.session_id) as acquired:
+        assert acquired
+        busy = client.post(url, headers=alice.auth_headers(client))
+        assert busy.status_code == 200, busy.text
+        assert busy.json()["profile_data"]["medications"][0]["name"] == "Lisinopril" and calls == []
+    assert client.post(url, headers=alice.auth_headers(client)).status_code == 200
+    assert client.post(url, headers=alice.auth_headers(client)).status_code == 200
+    assert calls == [alice.session_id, alice.session_id]   # released after each update
+    with ProfileService.update_lock(alice.session_id) as acquired:
+        assert acquired
+
+
+def test_a_suggestion_never_clears_a_field():
+    """The review screens hide blank values, so accepting one used to clear a field the
+    person never saw change ({"dose": "20 mg", "notes": ""} wiped the notes). A blank is
+    treated like a null: unknown, never written."""
+    from app.services.profile_service import ProfileService
+
+    profile_data = {
+        "patient": {"full_name": "Alex Rivera", "date_of_birth": "1950-01-02"},
+        "medications": [{"id": "med_abc123", "name": "Lisinopril", "dose": "10 mg", "notes": "Take in the morning"}],
+    }
+
+    def edit(change_id, section, value, field_path, item_id=None):
+        return {"id": change_id, "change_type": "edit", "section": section, "item_id": item_id,
+                "field_path": field_path, "old_value": None, "new_value": value, "reasoning": "x"}
+
+    dose = edit("dose0001", "medications", {"dose": "20 mg", "notes": "", "frequency": "  "},
+                "medications.med_abc123", "med_abc123")
+    (medication,) = ProfileService.preview_change(profile_data, dose)["medications"]
+    assert medication["dose"] == "20 mg" and medication["notes"] == "Take in the morning"
+    assert "frequency" not in medication
+
+    # Changes that would only clear something propose nothing.
+    blanks = [
+        edit("notes001", "medications", {"notes": ""}, "medications.med_abc123", "med_abc123"),
+        edit("notes002", "medications", "", "medications.med_abc123.notes", "med_abc123"),
+        edit("birth001", "patient", "", "patient.date_of_birth"),
+        edit("birth002", "patient", {"date_of_birth": " "}, "patient"),
+    ]
+    for change in blanks:
+        assert ProfileService.screen_suggestion(profile_data, [], change).reason == "no_change", change["id"]
+        assert ProfileService.preview_change(profile_data, change) == profile_data, change["id"]
+
+    # A later suggestion's blank doesn't replace a value already waiting.
+    waiting = edit("dose0002", "medications", {"dose": "20 mg"}, "medications.med_abc123", "med_abc123")
+    later = edit("freq0002", "medications", {"frequency": "daily", "dose": ""}, "medications.med_abc123", "med_abc123")
+    merged = ProfileService.screen_suggestion(profile_data, [waiting], later).change["new_value"]
+    assert merged["dose"] == "20 mg" and merged["frequency"] == "daily"
+
+
 def test_reading_a_strength_takes_one_pass():
     """Medication names are user input. The old strength pattern backtracked: 40 KB of "9,"
     took 14 s, and the time grew with the square of the length (CodeQL py/polynomial-redos)."""

@@ -243,6 +243,19 @@ const SECTION_CONFIG = {
 };
 
 // Calculate profile completeness
+// Whether a profile has nothing in it yet (the empty state, where the first profile is
+// generated on purpose rather than by the automatic check).
+const isProfileDataEmpty = (profileData) => !profileData || (
+  !profileData.patient &&
+  (!profileData.caregivers || profileData.caregivers.length === 0) &&
+  (!profileData.providers || profileData.providers.length === 0) &&
+  (!profileData.conditions || profileData.conditions.length === 0) &&
+  (!profileData.medications || profileData.medications.length === 0) &&
+  (!profileData.allergies || profileData.allergies.length === 0) &&
+  (!profileData.events || profileData.events.length === 0) &&
+  !profileData.preferences
+);
+
 const calculateCompleteness = (profileData) => {
   if (!profileData) return 0;
 
@@ -334,8 +347,12 @@ const Profile = () => {
     preferences: true
   });
 
-  // Track if new activity is available (don't auto-trigger AI)
+  // New activity (chats, journal entries) the last update hasn't read
   const [newActivityAvailable, setNewActivityAvailable] = useState(false);
+  // The automatic check for suggestions (runUpdateCheck): running, or failed (Try again)
+  const [checking, setChecking] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const checkingSessionRef = useRef(null);
 
   // Guards loadProfile against a slow response from a previous care session
   // landing after a switch — without it, session A's conditions, medications
@@ -346,16 +363,46 @@ const Profile = () => {
     activeSessionIdRef.current = sessionId;
   }, [sessionId]);
 
+  // Opening the profile with new activity runs the update by itself, and its suggestions
+  // join the review list beside Talk's. There used to be a "New activity available" bar
+  // with an Update Profile button next to "Review Suggested Changes": two prompts for one
+  // thing, and nothing new reached the review list until someone knew to click Update.
+  // Never for an empty profile: the first one is built on purpose, from the empty state.
+  // The server runs one update per care session at a time.
+  const runUpdateCheck = useCallback(async (sessionIdForCheck) => {
+    if (checkingSessionRef.current === sessionIdForCheck) return;
+    checkingSessionRef.current = sessionIdForCheck;
+    setChecking(true);
+    setCheckFailed(false);
+    try {
+      const response = await profileAPI.update(sessionIdForCheck);
+      if (activeSessionIdRef.current !== sessionIdForCheck) return;
+      setProfile(response.data);
+      setPendingChanges(response.data.pending_changes || []);
+      setNewActivityAvailable(false);
+      setActivityCounts({ conversations: 0, journal: 0 });
+    } catch (err) {
+      if (activeSessionIdRef.current !== sessionIdForCheck) return;
+      console.error('Error checking for profile updates:', err);
+      setCheckFailed(true); // no error banner for a check nobody asked for; the line offers Try again
+    } finally {
+      if (checkingSessionRef.current === sessionIdForCheck) checkingSessionRef.current = null;
+      if (activeSessionIdRef.current === sessionIdForCheck) setChecking(false);
+    }
+  }, []);
+
   // Load profile on mount and when session changes
   const loadProfile = useCallback(async () => {
     if (!sessionId) return;
     const sessionIdForLoad = sessionId;
 
+    let startCheck = false;
     try {
       setLoading(true);
       setError(null);
+      setChecking(false);
+      setCheckFailed(false);
 
-      // Check if update is needed (but don't auto-trigger AI)
       const checkResponse = await profileAPI.check(sessionIdForLoad);
       if (activeSessionIdRef.current !== sessionIdForLoad) return;
       const { needs_update, has_profile, new_conversation_count, new_journal_count } = checkResponse.data;
@@ -369,6 +416,7 @@ const Profile = () => {
       if (activeSessionIdRef.current !== sessionIdForLoad) return;
       setProfile(response.data);
       setPendingChanges(response.data.pending_changes || []);
+      startCheck = needs_update && !isProfileDataEmpty(response.data.profile_data);
     } catch (err) {
       if (activeSessionIdRef.current !== sessionIdForLoad) return;
       console.error('Error loading profile:', err);
@@ -380,7 +428,10 @@ const Profile = () => {
         setUpdating(false);
       }
     }
-  }, [sessionId]);
+    if (startCheck && activeSessionIdRef.current === sessionIdForLoad) {
+      runUpdateCheck(sessionIdForLoad);
+    }
+  }, [sessionId, runUpdateCheck]);
 
   useEffect(() => {
     loadProfile();
@@ -407,13 +458,14 @@ const Profile = () => {
     if (
       !loading &&
       !updating &&
+      !editingSection &&
       pendingChangeIds !== '' &&
       profile &&
       dismissedChangesRef.current !== pendingChangeIds
     ) {
       setShowPendingChanges(true);
     }
-  }, [loading, updating, pendingChangeIds, profile]);
+  }, [loading, updating, editingSection, pendingChangeIds, profile]);
 
   // Handle manual refresh/update
   const handleRefresh = async () => {
@@ -995,16 +1047,7 @@ const Profile = () => {
 
   const profileData = profile?.profile_data;
   const completeness = calculateCompleteness(profileData);
-  const isEmpty = !profileData || (
-    !profileData.patient &&
-    (!profileData.caregivers || profileData.caregivers.length === 0) &&
-    (!profileData.providers || profileData.providers.length === 0) &&
-    (!profileData.conditions || profileData.conditions.length === 0) &&
-    (!profileData.medications || profileData.medications.length === 0) &&
-    (!profileData.allergies || profileData.allergies.length === 0) &&
-    (!profileData.events || profileData.events.length === 0) &&
-    !profileData.preferences
-  );
+  const isEmpty = isProfileDataEmpty(profileData);
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 lg:py-12">
@@ -1017,7 +1060,7 @@ const Profile = () => {
           <div className="flex-1">
             <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-400 mb-1.5">Important</h3>
             <p className="text-sm text-amber-800 dark:text-amber-300 leading-relaxed">
-              Your profile is built from your conversations and journal entries, and won't update on its own. Click "Update Profile" to pull in new activity, then review and edit before sharing with providers or family.
+              Your profile is built from your conversations and journal entries. Each time you open it, new activity is checked, and anything it finds waits for you under Review Suggested Changes: nothing changes until you accept it. Review and edit before sharing with providers or family.
             </p>
           </div>
         </div>
@@ -1075,43 +1118,28 @@ const Profile = () => {
         </div>
       )}
 
-      {/* New Activity Available Banner - only show when profile has data */}
-      {(newActivityAvailable || updating) && !isEmpty && (
-        <div className="mb-6 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 px-4 py-3 rounded flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            {updating ? (
-              <>
-                <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                <span>Updating profile...</span>
-              </>
-            ) : (
-              <>
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <span>
-                  New activity available
-                  {(activityCounts.conversations > 0 || activityCounts.journal > 0) && (
-                    <span className="text-sm ml-1">
-                      ({activityCounts.conversations > 0 && `${activityCounts.conversations} conversation${activityCounts.conversations !== 1 ? 's' : ''}`}
-                      {activityCounts.conversations > 0 && activityCounts.journal > 0 && ', '}
-                      {activityCounts.journal > 0 && `${activityCounts.journal} journal entr${activityCounts.journal !== 1 ? 'ies' : 'y'}`})
-                    </span>
-                  )}
-                </span>
-              </>
-            )}
-          </div>
-          {!updating && (
-            <button
-              onClick={handleRefresh}
-              className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded transition-colors"
-            >
-              Update Profile
-            </button>
+      {/* The automatic check for suggestions (runUpdateCheck): a quiet line while it runs,
+          and Try again if it failed. What it finds appears under Review Suggested Changes. */}
+      {(checking || (checkFailed && newActivityAvailable)) && !isEmpty && (
+        <div className="mb-6 flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400" role="status">
+          {checking ? (
+            <>
+              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+              <span>Checking recent conversations for profile updates…</span>
+            </>
+          ) : (
+            <>
+              <span>Couldn&apos;t check recent conversations for profile updates.</span>
+              <button
+                onClick={() => runUpdateCheck(sessionId)}
+                className="font-medium text-primary-600 dark:text-primary-400 hover:underline"
+              >
+                Try again
+              </button>
+            </>
           )}
         </div>
       )}
@@ -1236,7 +1264,7 @@ const Profile = () => {
             </svg>
             <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-2">No Health Profile Yet</h3>
             <p className="text-gray-700 dark:text-gray-300 mb-4">
-              To get started, have a few conversations or add some journal entries first. Then click the button below to generate your profile from that activity. You can update it anytime new information is available.
+              To get started, have a few conversations or add some journal entries first. Then click the button below to generate your profile from that activity. After that, new conversations are checked each time you open it, and anything they add waits for your review.
             </p>
             <button
               onClick={handleRefresh}
@@ -2445,7 +2473,7 @@ const Profile = () => {
                   All manual edits will be lost.
                 </p>
                 <p className="text-sm text-orange-900 dark:text-orange-200 italic">
-                  Tip: If you only want to incorporate recent changes, click "Update Profile" in the menu instead.
+                  Tip: You don't need this to pick up recent conversations: they're checked each time you open the profile, and their suggestions wait under Review Suggested Changes.
                 </p>
               </div>
             </div>
