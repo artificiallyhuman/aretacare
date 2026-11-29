@@ -25,8 +25,7 @@ struct DocumentsListView: View {
     @State private var oversizedFilenames: [String] = []
     @State private var showBatchResultToast = false
     @State private var batchResultMessage = ""
-    @State private var shareFileUrl: URL?
-    @State private var showingDocumentShareSheet = false
+    @State private var sharedFile: TempFile?
     @State private var isLoadingShare = false
     @State private var showCopiedToast = false
 
@@ -178,16 +177,7 @@ struct DocumentsListView: View {
                 onDismiss: { showingDatePicker = false }
             )
         }
-        .sheet(isPresented: $showingDocumentShareSheet, onDismiss: {
-            if let url = shareFileUrl {
-                try? FileManager.default.removeItem(at: url)
-            }
-            shareFileUrl = nil
-        }) {
-            if let url = shareFileUrl {
-                ShareSheet(activityItems: [url])
-            }
-        }
+        .shareSheet(for: $sharedFile)
         .overlay {
             if viewModel.isBatchUploading {
                 UploadingOverlay(
@@ -464,13 +454,11 @@ struct DocumentsListView: View {
         guard !isLoadingShare else { return }
         isLoadingShare = true
         Task {
-            shareFileUrl = await viewModel.downloadToTempFile(
+            let url = await viewModel.downloadToTempFile(
                 id: document.id, filename: document.filename
             )
             isLoadingShare = false
-            if shareFileUrl != nil {
-                showingDocumentShareSheet = true
-            }
+            sharedFile = url.map(TempFile.init)
         }
     }
 

@@ -7,8 +7,7 @@ struct ProfileView: View {
     @State private var viewModel = ProfileViewModel()
     @State private var showingRegenConfirm = false
     @State private var showingPendingChanges = false
-    @State private var showingShareSheet = false
-    @State private var exportURL: URL?
+    @State private var sharedFile: TempFile?
     @State private var isExporting = false
     @State private var editingSection: ProfileEditSection?
     @State private var showSavedToast = false
@@ -152,16 +151,7 @@ struct ProfileView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingShareSheet, onDismiss: {
-            if let exportURL {
-                try? FileManager.default.removeItem(at: exportURL)
-            }
-            exportURL = nil
-        }) {
-            if let exportURL {
-                ShareSheet(activityItems: [exportURL])
-            }
-        }
+        .shareSheet(for: $sharedFile)
         .sheet(isPresented: $showingPendingChanges) {
             NavigationStack {
                 ProfilePendingChangesView(sessionId: sessionId, viewModel: viewModel)
@@ -972,9 +962,8 @@ struct ProfileView: View {
         Task {
             do {
                 let fileURL = try await viewModel.exportProfile(sessionId: sessionId, format: format)
-                exportURL = fileURL
                 isExporting = false
-                showingShareSheet = true
+                sharedFile = TempFile(url: fileURL)
             } catch {
                 isExporting = false
                 viewModel.setError("Export failed: \(error.localizedDescription)")

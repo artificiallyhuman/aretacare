@@ -16,11 +16,12 @@ struct ConversationView: View {
     @State private var drafts: [String: String] = [:]
     @State private var pendingDraftText: String?
     @State private var showingSessionSwitcher = false
-    @State private var showingCollaboration = false
-    /// The care session the sharing screen was opened for. It stays on that one: following
+    /// The care session the sharing screen is open for. It stays on that one: following
     /// a switch kept the typed email and the ticked consent box, and Share then shared the
-    /// newly chosen care session.
-    @State private var collaborationSessionId: String?
+    /// newly chosen care session. The sheet is presented by this item, not by a flag beside
+    /// it: the flag's sheet was built before it saw the id (nothing else in the chat reads
+    /// it), so it opened blank until something redrew the chat.
+    @State private var collaborationTarget: SharingTarget?
     @State private var isNearBottom = true
     @State private var editingMessage: MessageResponse?
     @State private var editText = ""
@@ -103,8 +104,7 @@ struct ConversationView: View {
                     // Not mid-call: collaboration is unreachable during Talk.
                     if mode == .chat, let session = sessionVM.currentSession {
                         SessionTitleView(session: session, currentUserId: currentUserId) {
-                            collaborationSessionId = session.id
-                            showingCollaboration = true
+                            collaborationTarget = SharingTarget(id: session.id)
                         }
                     } else {
                         Text(sessionVM.currentSession?.name ?? "Chat")
@@ -132,11 +132,14 @@ struct ConversationView: View {
             .sheet(isPresented: $showingSessionSwitcher) {
                 SessionSwitcherView(sessionVM: sessionVM)
             }
-            .sheet(isPresented: $showingCollaboration) {
-                if let session = collaborationSession {
+            .sheet(item: $collaborationTarget) { target in
+                if let session = collaborationSession(for: target.id) {
                     NavigationStack {
                         CollaborationView(session: session)
                     }
+                } else {
+                    // Deleted, or access removed, while open: nothing left to share.
+                    Color.clear.onAppear { collaborationTarget = nil }
                 }
             }
             .modifier(ConversationSheetsModifier(
@@ -618,10 +621,14 @@ struct ConversationView: View {
 
     // MARK: - Care-session switches
 
+    /// What the sharing sheet is presented for (`collaborationTarget`).
+    private struct SharingTarget: Identifiable {
+        let id: String
+    }
+
     /// The sharing screen's care session, kept current (sharing changes it) but never
     /// another one.
-    private var collaborationSession: SessionResponse? {
-        guard let id = collaborationSessionId else { return nil }
+    private func collaborationSession(for id: String) -> SessionResponse? {
         if sessionVM.currentSession?.id == id { return sessionVM.currentSession }
         return sessionVM.sessions.first { $0.id == id }
     }

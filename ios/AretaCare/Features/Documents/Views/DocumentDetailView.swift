@@ -9,12 +9,10 @@ struct DocumentDetailView: View {
     @State private var downloadUrl: URL?
     @State private var isLoadingUrl = false
     @State private var showingDeleteConfirmation = false
-    @State private var showingShareSheet = false
-    @State private var shareFileUrl: URL?
+    @State private var sharedFile: TempFile?
     @State private var isLoadingShare = false
     @State private var showingEditSheet = false
-    @State private var quickLookURL: URL?
-    @State private var showingQuickLook = false
+    @State private var previewFile: TempFile?
     @State private var isLoadingQuickLook = false
     @State private var showSavedToast = false
     @State private var saveHapticTrigger = 0
@@ -70,16 +68,7 @@ struct DocumentDetailView: View {
         } message: {
             Text("Are you sure you want to delete \"\(document.filename)\"? This cannot be undone.")
         }
-        .sheet(isPresented: $showingShareSheet, onDismiss: {
-            if let url = shareFileUrl {
-                try? FileManager.default.removeItem(at: url)
-            }
-            shareFileUrl = nil
-        }) {
-            if let url = shareFileUrl {
-                ShareSheet(activityItems: [url])
-            }
-        }
+        .shareSheet(for: $sharedFile)
         .sheet(isPresented: $showingEditSheet) {
             NavigationStack {
                 DocumentEditSheet(document: document, viewModel: viewModel) {
@@ -93,14 +82,11 @@ struct DocumentDetailView: View {
         .sensoryFeedback(.success, trigger: saveHapticTrigger)
         .toast("Saved", icon: "checkmark", isPresented: $showSavedToast)
         .animation(.spring(duration: 0.3), value: showSavedToast)
-        .fullScreenCover(isPresented: $showingQuickLook, onDismiss: {
+        .fullScreenCover(item: $previewFile, onDismiss: {
             viewModel.cleanupTempFiles()
-            quickLookURL = nil
-        }) {
-            if let url = quickLookURL {
-                QuickLookPreviewView(url: url)
-                    .ignoresSafeArea()
-            }
+        }) { file in
+            QuickLookPreviewView(url: file.url)
+                .ignoresSafeArea()
         }
         .task {
             await loadDownloadUrl()
@@ -131,13 +117,11 @@ struct DocumentDetailView: View {
         guard !isLoadingQuickLook else { return }
         isLoadingQuickLook = true
         Task {
-            quickLookURL = await viewModel.downloadToTempFile(
+            let url = await viewModel.downloadToTempFile(
                 id: document.id, filename: document.filename
             )
             isLoadingQuickLook = false
-            if quickLookURL != nil {
-                showingQuickLook = true
-            }
+            previewFile = url.map(TempFile.init)
         }
     }
 
@@ -284,13 +268,11 @@ struct DocumentDetailView: View {
         guard !isLoadingShare else { return }
         isLoadingShare = true
         Task {
-            shareFileUrl = await viewModel.downloadToTempFile(
+            let url = await viewModel.downloadToTempFile(
                 id: document.id, filename: document.filename
             )
             isLoadingShare = false
-            if shareFileUrl != nil {
-                showingShareSheet = true
-            }
+            sharedFile = url.map(TempFile.init)
         }
     }
 
