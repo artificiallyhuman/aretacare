@@ -123,10 +123,15 @@ NAMED_LISTS = {"caregivers", "providers", "medications", "conditions", "allergie
 # and "Sarah" the neighbor, or Dr. Lee in cardiology and Dr. Lee in dermatology.
 _DISTINGUISHING_FIELDS = {"caregivers": "relationship", "providers": "specialty"}
 _PARENTHESES = re.compile(r"\(([^()]*)\)")
-# A strength written into a medication's name ("600 mg", "5/325 mg", "1,000 IU"). Only with a
-# unit: a bare number can be part of the name ("Tylenol #3" is not Tylenol).
-_STRENGTH = re.compile(
-    r"(?<![\w.])\d+(?:[.,/]\d+)*\s*(?:mg|mcg|µg|ug|g|ml|units?|iu|meq|mmol|%)(?!\w)", re.IGNORECASE)
+# A strength written into a medication's name ("600 mg", "5/325 mg", "1,000 IU"): a number,
+# then a unit. Only with a unit: a bare number can be part of the name ("Tylenol #3" is not
+# Tylenol). Found by reading the text as tokens (`_strength_spans`), not with one pattern of
+# digit groups and separators: that pattern backtracked, and a long run like "9,9,9,…" took
+# time growing with the square of its length (CodeQL py/polynomial-redos). Names are user
+# input. Every branch here matches as far as it can and never fails partway, so one pass.
+_STRENGTH_UNITS = {"mg", "mcg", "µg", "ug", "g", "ml", "unit", "units", "iu", "meq", "mmol", "%"}
+_TOKENS = re.compile(r"\d[\d.,/]*|[^\W\d_]+|%")
+_THOUSANDS_COMMA = re.compile(r",(?=\d{3}(?!\d))")
 # Words for the pill a medication comes as, not which one it is ("Ibuprofen 600 mg tablet").
 # Release forms (ER, XR, SR, XL, CR, DR, IR) are not here: Metformin ER and Metformin, or
 # Bupropion SR and XL, are different products, and switching between them is common.
@@ -140,10 +145,38 @@ _CREDENTIALS = {"md", "do", "np", "pa", "pa-c", "rn", "aprn", "fnp", "fnp-c", "d
 _TRAILING_CREDENTIALS = {"md", "np", "rn", "aprn", "fnp", "dnp", "phd", "pharmd", "dds", "dmd", "dpm"}
 
 
+def _strength_spans(text: str) -> List[Tuple[int, int, str]]:
+    """Each strength written in `text`: where it starts and ends, and how it's spelled for
+    comparing (lowercase, no spaces, no thousands commas: "1,000 IU" is "1000iu")."""
+    found: List[Tuple[int, int, str]] = []
+    tokens = list(_TOKENS.finditer(text))
+    for number, unit in zip(tokens, tokens[1:]):
+        digits = number.group()
+        if not digits[0].isdigit() or digits[-1] in ".,/" or any(
+                a in ".,/" and b in ".,/" for a, b in zip(digits, digits[1:])):
+            continue
+        start, end = number.start(), unit.end()
+        if start and (text[start - 1].isalnum() or text[start - 1] in "._"):
+            continue  # part of a word or a longer number: "B12", "v2.5"
+        gap = text[number.end():unit.start()]
+        if gap and not gap.isspace():
+            continue
+        if unit.group().lower() not in _STRENGTH_UNITS:
+            continue
+        if end < len(text) and (text[end].isalnum() or text[end] == "_"):
+            continue
+        found.append((start, end, _THOUSANDS_COMMA.sub("", digits) + unit.group().lower()))
+    return found
+
+
 def _name_key(list_name: str, text: str) -> str:
     """One name, compared loosely, without what doesn't tell two items apart."""
     if list_name == "medications":
-        text = _STRENGTH.sub(" ", text)
+        pieces, last = [], 0
+        for start, end, _ in _strength_spans(text):
+            pieces.append(text[last:start])
+            last = end
+        text = " ".join(pieces + [text[last:]])
     if list_name == "providers" and "," in text:
         head, tail = text.split(",", 1)
         tail_words = [w for w in re.split(r"[\s,]+", tail.lower().replace(".", "")) if w]
@@ -165,7 +198,7 @@ def _strengths(value: Any) -> set:
     way: lowercase, no spaces, no thousands commas ("1,000 IU" is "1000iu")."""
     if not isinstance(value, str):
         return set()
-    return {re.sub(r"\s+|,(?=\d{3}(?!\d))", "", s.lower()) for s in _STRENGTH.findall(value)}
+    return {key for _, _, key in _strength_spans(value)}
 
 
 def _stated_strengths(item: Dict) -> set:

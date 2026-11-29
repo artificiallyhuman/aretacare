@@ -979,6 +979,23 @@ def test_a_strength_written_only_in_the_name_is_kept():
     assert ProfileService.screen_suggestion(with_dose, [], add).reason == "in_profile"
 
 
+def test_reading_a_strength_takes_one_pass():
+    """Medication names are user input. The old strength pattern backtracked: 40 KB of "9,"
+    took 14 s, and the time grew with the square of the length (CodeQL py/polynomial-redos)."""
+    import time
+    from app.services.profile_service import _name_key, _strengths
+
+    assert _strengths("Oxycodone-acetaminophen 5/325 mg (Percocet)") == {"5/325mg"}
+    assert _strengths("Vitamin D3 1,000 IU, Prednisone 2.5 mg") == {"1000iu", "2.5mg"}
+    assert _strengths("Tylenol #3") == set() and _strengths("B12mcg") == set()
+    assert _name_key("medications", "Ibuprofen 600 mg tablet") == "ibuprofen"
+    started = time.monotonic()
+    for text in ("9," * 300_000, "9" * 600_000, "1 mg " * 120_000, "(9,9 mg " * 60_000):
+        _strengths(text)
+        _name_key("medications", text)
+    assert time.monotonic() - started < 5
+
+
 def test_merging_never_loses_detail():
     """The rule behind every merge: consolidating entries never drops anything one of them
     said. A new profile is merged with no review, so this is checked in every order."""
