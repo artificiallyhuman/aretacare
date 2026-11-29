@@ -818,13 +818,13 @@ const About = () => {
               <div>
                 <h5 className="font-semibold text-gray-900 dark:text-white mb-2">Secure Sign-In Sessions</h5>
                 <p className="leading-relaxed">
-                  When you sign in, AretaCare uses modern session tokens that expire after about an hour. On the web, a separate renewal token is stored securely in your browser in a way that website scripts cannot access, and closing your browser automatically logs you out. On the iOS app, tokens are stored in your device's secure Keychain, and you can enable Face ID or Touch ID to lock the app when it's in the background. All sessions expire after 7 days.
+                  When you sign in, AretaCare uses modern session tokens that expire after about an hour. On the web, a separate renewal token is stored securely in your browser in a way that website scripts cannot access, and closing your browser automatically logs you out. On the iOS app, tokens are stored in your device's secure Keychain, and you can enable Face ID or Touch ID to lock the app when it's in the background. That lock covers the iPhone's screen: AretaCare in CarPlay works while the phone is locked, and Use in CarPlay in the app's Settings turns it off. All sessions expire after 7 days.
                 </p>
               </div>
               <div>
                 <h5 className="font-semibold text-gray-900 dark:text-white mb-2">Automatic Timeout Protection</h5>
                 <p className="leading-relaxed">
-                  If you're inactive for 30 minutes, AretaCare automatically logs you out. This helps protect you if you leave your computer unattended at home, in a hospital, or on a shared device.
+                  If you're inactive for 30 minutes, AretaCare automatically logs you out. This helps protect you if you leave your computer unattended at home, in a hospital, or on a shared device. In the iOS app, the timeout is replaced by the Face ID or Touch ID lock when you turn that on, and pauses while you're using AretaCare in CarPlay.
                 </p>
               </div>
               <div>

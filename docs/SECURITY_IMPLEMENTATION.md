@@ -266,12 +266,15 @@ Talk is a live voice session on OpenAI's GPT-Live API (`backend/app/services/tal
 - **Writes need a spoken yes, enforced in code.** `propose_*` tools save nothing. `confirm_action` applies a proposal only if the user has been heard speaking after it was made, and each proposal can be applied once and expires after three minutes. Health Profile changes are never applied by voice: they are added to the existing review list. Deleting records, sharing, and account actions are not exposed.
 - **Trusted-source search is a read tool.** `search_trusted_sources` runs the same trusted-domain, cached-only search as chat (see AI Prompt Handling) in a separate `store: false` request that sees only the question, never care-session data. It is an MCP tool rather than a hosted tool in the GPT-Live delegation config, whose reference does not document domain filters.
 - **Untrusted content.** Tool results are wrapped with `wrap_untrusted()` and stripped of markdown images; care-session context is supplied to the voice model as wrapped reference material, separate from its instructions. Both Talk prompts carry the full safety boundaries.
+- **CarPlay context is chosen by enum, never by text.** `surface` (`app`, `carplay`) and `opening` (`catch_up`, `visit_prep`, `visit_debrief`) on `POST /talk/sessions`, and the mid-call move to the car (`POST /talk/sessions/{id}/surface`, `carplay` only, the caller's own live call), are fixed-value fields that select prompt text in `ai_config.py`. Nothing the app sends becomes part of the model's rules. The driving and opening text is appended after the safety boundaries, and tests check that the NEVER and 911/988 lines survive every combination. In the car, tool replies that would send the person to a screen say it's in the app for later instead.
 - **Recording.** The session runs with `store: false`. The backend receives both audio streams over a server-side connection, writes the mixed recording to S3 under the same encryption and deletion rules as uploaded audio, and removes its temporary files on every path. If that connection is lost for good, the backend closes the call rather than let it continue unrecorded, and the app ends any call whose server side is no longer live.
 - **Working transcript.** The transcript is kept on the call's row only until the user-visible copy (the recording's transcript, or the turns posted to chat) is saved. A save cut off by a deploy keeps it and is resumed from it by the next instance that sees the call; one not resumed within 7 days is dropped and the call marked failed.
 
 ### Complete Data Deletion
 
 User/care session deletion removes all database records (cascading) + S3 files (documents, thumbnails, audio).
+
+Both clients confirm a care session deletion the same way: they list what will be deleted (counted once the statistics load), name the people it's shared with, who lose it too, and enable Delete only once the owner has typed the care session's name (case and accents ignored).
 
 ### Consent Recording
 

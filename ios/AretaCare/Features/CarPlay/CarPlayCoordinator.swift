@@ -107,6 +107,12 @@ final class CarPlayCoordinator {
         observers.append(center.addObserver(forName: .sessionsDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         })
+        // The owner stopped sharing a care session with this person (a request got
+        // SESSION_ACCESS_DENIED). The phone's window drops it too, but iOS may have launched
+        // the app for CarPlay alone, and every tap on the old care session would then fail.
+        observers.append(center.addObserver(forName: .sessionAccessRevoked, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.accessRevoked() }
+        })
         observers.append(center.addObserver(
             forName: CarPlaySettings.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -202,6 +208,16 @@ final class CarPlayCoordinator {
     func refresh() {
         Task { await loadSessions() }
         showLiveCallIfAny()
+    }
+
+    private func accessRevoked() {
+        guard isConnected, CarPlaySettings.isEnabled else { return }
+        let vm = sessionVM
+        Task { [weak self] in
+            await vm.handleSessionAccessRevoked()
+            guard let self, self.isConnected, CarPlaySettings.isEnabled, vm === self.sessionVM else { return }
+            self.updateLanding()
+        }
     }
 
     // MARK: - Landing screen
@@ -477,6 +493,8 @@ final class CarPlayCoordinator {
             guard let self, self.preparing == token else { return }
             self.startTask?.cancel()  // every await in the checks is followed by a cancel check
             self.preparing = nil
+            // A call started on the phone meanwhile has its voice screen up; don't cover it.
+            guard !TalkViewModel.isCallInProgress else { return }
             self.showAlert("AretaCare can't connect right now. Try again in a moment.")
         }
     }

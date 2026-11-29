@@ -119,6 +119,9 @@ def _same_person_name(a: str, b: str) -> bool:
 # Lists whose items are named things (a person, a drug, a diagnosis, a substance). The rest
 # (events, and the three preferences lists) are free text and match only word for word.
 NAMED_LISTS = {"caregivers", "providers", "medications", "conditions", "allergies"}
+# A field that tells two people with one name apart when both have it: "Sarah" the daughter
+# and "Sarah" the neighbor, or Dr. Lee in cardiology and Dr. Lee in dermatology.
+_DISTINGUISHING_FIELDS = {"caregivers": "relationship", "providers": "specialty"}
 _PARENTHESES = re.compile(r"\(([^()]*)\)")
 # A strength written into a medication's name ("600 mg", "5/325 mg", "1,000 IU"). Only with a
 # unit: a bare number can be part of the name ("Tylenol #3" is not Tylenol).
@@ -1380,7 +1383,12 @@ class ProfileService:
         ignored, and for named things also what's in parentheses ("Acetaminophen (Tylenol)"
         is Tylenol), a strength or pill form in a medication's name ("Ibuprofen 600 mg
         tablet" is Ibuprofen) and a provider's title and credentials ("Dr. Avery Patel" is
-        "Avery Patel, MD"). Two medications that both state a strength, in the name or the
+        "Avery Patel, MD"). Two names whose parentheses both say something, and nothing in
+        common, are two things ("Insulin (Lantus)" and "Insulin (Humalog)"). A condition is
+        never matched by what's in another's parentheses, which can be a cause or a site
+        ("Chronic kidney disease (hypertension)" is not hypertension). Two caregivers with
+        different relationships, or providers with different specialties, are two people.
+        Two medications that both state a strength, in the name or the
         dose, must state the same one (unless `ignore_strength`): someone can take
         Levothyroxine 100 mcg and 25 mcg, and a changed dose comes as an edit of the listed
         item. A release form is part of the name (Metformin ER is not Metformin). Events
@@ -1401,7 +1409,14 @@ class ProfileService:
                 strengths_a, strengths_b = _stated_strengths(a), _stated_strengths(b)
                 if strengths_a and strengths_b and strengths_a != strengths_b:
                     return None
-            if main_a == main_b or main_a in inner_b or main_b in inner_a:
+            field = _DISTINGUISHING_FIELDS.get(list_name)
+            if field:
+                value_a, value_b = _loose(a.get(field)), _loose(b.get(field))
+                if value_a and value_b and value_a != value_b:
+                    return None
+            if main_a == main_b:
+                return None if inner_a and inner_b and not inner_a & inner_b else "same"
+            if list_name != "conditions" and (main_a in inner_b or main_b in inner_a):
                 return "same"
             if list_name == "caregivers":
                 relationship = _loose(a.get("relationship"))

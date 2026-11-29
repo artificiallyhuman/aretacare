@@ -24,15 +24,17 @@ AretaCare was built from this experience—sitting beside a loved one, trying to
 
 **Talk** (iOS app) — Have a spoken conversation instead of typing. The assistant knows your care session, can look things up, and can add journal entries or suggest Health Profile updates when you ask — reading each change back before it is saved. Every conversation is recorded, transcribed, and saved to Audio Recordings.
 
+**CarPlay** (iOS 26.4 or later) — Talk in the car, by voice only. The car's screen offers four one-tap starts: Talk, Catch me up (a short spoken recap of the day), Before a visit (questions to ask the care team), and After a visit (save what the care team said). Answers are spoken and never shown on the car's screen, and a Talk conversation already running on the iPhone carries on in the car. **Use in CarPlay** (Settings → Security, on by default) turns AretaCare off in the car.
+
 **Journal** — Every conversation automatically becomes a searchable timeline. Appointments, test results, care decisions, and milestones are captured and organized by date—no manual logging required. When you ask about past events, semantic search finds the most relevant entries from your full history.
 
 **Daily Digest** — Each day, get a summary of what's happening: recent changes, upcoming reminders, and suggested questions for your care team. Fully editable if you want to add your own notes.
 
-**Health Profile** — A shareable summary you can take to providers, caregivers, or family helping with care. Covers patient details, caregivers, providers, conditions, medications, allergies, and key events. You review and approve all changes before they're saved, and shared copies (PDF or clipboard) carry a built-in disclaimer.
+**Health Profile** — A shareable summary you can take to providers, caregivers, or family helping with care. Covers patient details, caregivers, providers, conditions, medications, allergies, and key events. You review and approve all changes before they're saved, and suggested changes never repeat what the profile already has or what's already waiting for review. Shared copies (PDF or clipboard) carry a built-in disclaimer.
 
 ### Organization
 
-**Multiple Care Sessions** — Managing care for different people, or want to keep situations separate? Create up to 5 care sessions, each with its own conversations, documents, journal, and profile. When you have multiple care sessions, each gets a distinct background color so you always know which one you're in.
+**Multiple Care Sessions** — Managing care for different people, or want to keep situations separate? Create up to 5 care sessions, each with its own conversations, documents, journal, and profile. When you have multiple care sessions, each gets a distinct background color so you always know which one you're in. Deleting a care session shows what will be deleted and who it's shared with, and asks you to type its name.
 
 **Care Session Sharing** — Invite up to 9 other people to collaborate on a care session. Everyone sees the same information and can contribute to conversations. The chat's title shows who can see the care session ("You, Sarah & Tom"); tap it to manage collaborators. At login, a reminder popup alerts you when your current care session has collaborators.
 
@@ -134,8 +136,8 @@ Edit `backend/requirements.in`, then regenerate the lockfile with the `pip-compi
 | Layer | Technology |
 |-------|------------|
 | Frontend | React 18, Vite, Tailwind CSS |
-| iOS App | SwiftUI (iOS 17+), `@Observable @MainActor` ViewModels, XcodeGen, KeychainAccess, MarkdownUI, RevenueCat (subscriptions), iPad-optimized layouts |
-| Backend | FastAPI, SQLAlchemy, PostgreSQL + pgvector (30 tables), Redis (shared rate limiting) |
+| iOS App | SwiftUI (iOS 17+), `@Observable @MainActor` ViewModels, XcodeGen, KeychainAccess, MarkdownUI, RevenueCat (subscriptions), WebRTC (Talk), CarPlay (iOS 26.4+), iPad-optimized layouts |
+| Backend | FastAPI, SQLAlchemy, PostgreSQL + pgvector (33 tables), Redis (shared rate limiting) |
 | AI | OpenAI GPT-5.6 Sol, gpt-transcribe, text-embedding-3-small |
 | Storage | AWS S3 |
 | Monitoring | Sentry (errors/crashes, strict PII scrubbing, disabled without a DSN) |
@@ -159,7 +161,7 @@ aretacare/
 │   ├── api/          # FastAPI routes
 │   ├── config/       # AI configuration
 │   ├── core/         # Auth, migrations, config
-│   ├── models/       # SQLAlchemy models (30 tables)
+│   ├── models/       # SQLAlchemy models (32 tables, plus migration_history)
 │   ├── schemas/      # Pydantic schemas
 │   └── services/     # Business logic
 ├── backend/tests/    # pytest suite (see backend/tests/README.md)

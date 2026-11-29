@@ -692,7 +692,18 @@ def test_repeats_are_recognised_in_every_list():
     assert kind("providers", "Dr. Avery Patel", "Avery Patel, MD") == "same"
     assert kind("providers", "Patel, Avery", "Patel, Sam") is None
     assert kind("providers", "Dr. Anh Do", "Anh") is None                    # "Do" is a surname here
-    assert kind("conditions", "Hypertension (high blood pressure)", "High blood pressure") == "same"
+    assert kind("conditions", "Hypertension (high blood pressure)", "hypertension") == "same"
+    # A condition's parentheses can name a cause or a site, so they never match on their own.
+    assert kind("conditions", "Chronic kidney disease (hypertension)", "Hypertension") is None
+    assert kind("conditions", "Pressure ulcer (sacrum)", "Pressure ulcer (left heel)") is None
+    # Parentheses that both say something, and nothing in common, name two things.
+    assert kind("medications", "Insulin (Lantus)", "Insulin (Humalog)") is None
+    assert kind("medications", "Insulin (Lantus)", "insulin") == "same"
+    assert kind("allergies", "Antibiotics (penicillin)", "Antibiotics (sulfa)") is None
+    # Same name, different relationship or specialty: two people.
+    assert kind("caregivers", "Sarah", "Sarah", a={"relationship": "Daughter"}, b={"relationship": "Neighbor"}) is None
+    assert kind("providers", "Dr. Lee", "Dr. Lee", a={"specialty": "Cardiology"}, b={"specialty": "Dermatology"}) is None
+    assert kind("providers", "Dr. Lee", "Dr. Lee", a={"specialty": "Cardiology"}) == "same"
     assert kind("conditions", "Ankle fracture", "ankle fracture") == "same"
     assert kind("allergies", "Penicillin", "penicillin") == "same"
 

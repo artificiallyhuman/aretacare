@@ -23,9 +23,18 @@ struct DeleteCareSessionSheet: View {
 
     /// Case and accents don't matter; which care session it names does.
     private var nameMatches: Bool {
-        let typed = typedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = Self.plainPunctuation(typedName.trimmingCharacters(in: .whitespacesAndNewlines))
         return !typed.isEmpty
-            && typed.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            && typed.compare(Self.plainPunctuation(name),
+                             options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+    }
+
+    /// The keyboard's Smart Punctuation turns a typed ' into ’ (and -- into —), which
+    /// `.autocorrectionDisabled()` doesn't stop; stored names use the plain characters.
+    private static func plainPunctuation(_ text: String) -> String {
+        text.replacingOccurrences(of: "[‘’ʼ]", with: "'", options: .regularExpression)
+            .replacingOccurrences(of: "[“”]", with: "\"", options: .regularExpression)
+            .replacingOccurrences(of: "[–—]", with: "-", options: .regularExpression)
     }
 
     var body: some View {
@@ -60,7 +69,7 @@ struct DeleteCareSessionSheet: View {
                         Label("All messages, journal entries, documents and audio recordings",
                               systemImage: "tray.full")
                     }
-                    Label("The Health Profile and every Daily Digest", systemImage: "heart.text.clipboard")
+                    Label("The Health Profile and every Daily Digest", systemImage: "heart.text.square")
                 }
 
                 if !session.collaborators.isEmpty {

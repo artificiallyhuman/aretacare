@@ -836,6 +836,7 @@ Analyze the new activity and return a JSON array of suggested changes. Changes c
 CRITICAL - AVOID DUPLICATES:
 - Before suggesting a new item, check if something similar already exists in the profile OR is already waiting for review
 - Name variations are the SAME entity: "Dr. Patel" = "Avery Patel, MD" = "Patel"
+- What tells two same-named items apart makes them different: a caregiver with another relationship, a provider with another specialty, or different words in parentheses ("Insulin (Lantus)" and "Insulin (Humalog)"). Suggest those as additions
 - Names from voice conversations and recordings are often spelled differently from typed ones: a wife called "Priya" in one place and "Preya" in another is one person
 - A medication is the same medication with or without its brand or the word "tablet" or "capsule" in the name: "Acetaminophen (Tylenol)" is the Tylenol already listed, and "Ibuprofen 600 mg tablet" is the ibuprofen already listed unless that one states another strength. A release form is part of the name: Metformin ER is not Metformin, and Bupropion SR is not Bupropion XL
 - If the dose or frequency of a listed medication changed, suggest an edit of that item. Suggest adding a medication only when it isn't listed, or for another strength taken alongside a listed one (Levothyroxine 100 mcg and 25 mcg)

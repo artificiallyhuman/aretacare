@@ -428,12 +428,17 @@ Pending changes never repeat what the profile already has or what is already wai
 review, whichever source suggests them (the AI update or Talk). Two list items count as the
 same thing when the field that names them matches with case, spacing and punctuation
 ignored. For caregivers, providers, medications, conditions and allergies, a name in
-parentheses also matches ("Acetaminophen (Tylenol)" = Tylenol), and so does a medication
+parentheses also matches ("Acetaminophen (Tylenol)" = Tylenol; not for conditions, where
+parentheses can name a cause or a site; names whose parentheses differ, "Insulin (Lantus)" and
+"Insulin (Humalog)", are two things), and so does a medication
 with its strength or pill form ("Ibuprofen 600 mg tablet" = Ibuprofen), or a provider with a
 title or credentials ("Dr. Avery Patel" = "Avery Patel, MD"). A release form is part of a
 medication's name (Metformin ER is not Metformin), and two medications that state different
 strengths, in the name or the `dose`, are two medications. Events also need dates that
-don't differ.
+don't differ. A caregiver with the same `relationship` whose name adds a surname ("Priya" /
+"Priya Shah") or whose first name is one letter off ("Priya" / "Preya", four letters or
+more) counts as the same person, since names from Talk and recordings are often misheard; such a match only fills in
+what the listed caregiver lacks. No other list allows a spelling difference.
 - A suggested `add` of something already in the profile becomes an `edit` carrying only
   what's new, or is dropped. A strength that only the new name states counts as new: the
   `edit` renames the item ("Levothyroxine" → "Levothyroxine 100 mcg").
@@ -447,7 +452,12 @@ don't differ.
   `delete` is dropped.
 
 On `/pending-changes/review`, accepting an `add` that repeats an existing item updates that
-item instead of adding a second one, and the accepted values win.
+item instead of adding a second one, and the accepted values win (a misheard-looking
+caregiver name only fills gaps).
+
+A new or regenerated profile is written with no review, so only plain repeats within each
+list are merged there: the same name, and nothing that disagrees. A misheard-looking
+caregiver name or a conflicting value stays as its own item for the person to see.
 
 `/section` accepts exactly the eight sections the clients edit — `patient` and `preferences`
 (objects), and `caregivers`, `providers`, `conditions`, `medications`, `allergies`, `events`
