@@ -13,14 +13,14 @@
 # fastapi and uvicorn move as a pair, in their own change, with the test suite
 # (backend/tests) run against the result: on a 0.x line a minor bump carries no
 # compatibility promise.
-fastapi==0.162.4
+fastapi==0.162.7
 uvicorn[standard]==0.54.0
-sqlalchemy==2.1.8
+sqlalchemy==2.1.9
 psycopg2-binary==2.9.13
-pydantic==2.14.3
-pydantic-settings==2.16.2
+pydantic==2.14.4
+pydantic-settings==2.16.3
 email-validator==2.3.0
-python-multipart==0.0.33
+python-multipart==0.0.34
 boto3==1.43.126
 # Pinned, not ranged. These three were previously declared as `>=` floors, which meant every
 # rebuild silently resolved to the newest release — openai had already reached 2.54.0 against
@@ -39,7 +39,7 @@ pypdf==6.21.4
 python-magic==0.4.27
 pillow==13.0.0
 pytesseract==0.3.13
-pdf2image==1.17.0
+pdf2image==1.17.1
 httpx<0.28.0
 slowapi==0.1.10
 redis==5.3.1  # shared rate-limit storage backend for slowapi/limits (see core/rate_limit.py)
@@ -52,4 +52,4 @@ webauthn==2.8.0
 # a backfill/query check, not as part of a routine batch.
 pgvector==0.3.6
 aioapns==4.0
-nh3==0.3.7  # HTML sanitizer (Rust/ammonia) for admin campaign email bodies (services/email_campaign_service.py)
+nh3==0.3.8  # HTML sanitizer (Rust/ammonia) for admin campaign email bodies (services/email_campaign_service.py)
