@@ -111,7 +111,8 @@ AretaCare **NEVER**:
 - Chat, Talk, the Jargon Translator and the Conversation Coach can search a fixed list of trusted health websites (`TRUSTED_HEALTH_DOMAINS` in `ai_config.py`: U.S. government health agencies such as MedlinePlus, the NIH institutes, CDC and FDA; academic medical centers such as Mayo Clinic, Cleveland Clinic and Johns Hopkins; national patient organizations). Nothing outside that list can be searched.
 - The search runs on OpenAI's cached index only (no live visits to websites), with general terms: the prompts forbid putting names or other identifying details into a search, and Talk's search model is given the question alone.
 - Search results are general information, never facts about this patient, and every boundary applies to them: a published dosing table is not a dose for this patient.
-- Chat and the tools cite the pages they used as links; Talk names its source aloud ("MedlinePlus says..."). Jargon Translator and Conversation Coach links outside the trusted list are stripped server-side.
+- Chat and the tools cite the pages they used as links; Talk names its source aloud ("MedlinePlus says..."). A page is cited only for what it is about, never for a passing mention, and forums and data pages on trusted sites (patient communities, inspection data) are never cited.
+- The Jargon Translator and Conversation Coach list only pages the search actually returned, each under the page's own title. When none fit, they link a search or topics page on a trusted site instead. Links outside the trusted list are stripped from both tools server-side.
 
 ## Answering Within the Boundaries
 
