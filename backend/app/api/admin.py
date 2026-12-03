@@ -1054,7 +1054,7 @@ async def cleanup_error_logs(
 
 
 # ==========================================
-# API Logs (GPT-5.6 Request Monitoring)
+# API Logs (OpenAI Request Monitoring)
 # ==========================================
 
 @router.get("/api-logs", response_model=ApiLogResponse)
@@ -1066,7 +1066,7 @@ async def get_api_logs(
     admin: User = Depends(get_admin_user)
 ):
     """
-    Get GPT-5.6 API request logs from the specified time range.
+    Get OpenAI API request logs from the specified time range.
 
     Returns summary metrics and individual log entries in reverse chronological order.
     No sensitive user data is disclosed - only user IDs for reference.

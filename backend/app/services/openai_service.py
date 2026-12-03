@@ -360,6 +360,19 @@ class CircuitBreaker:
 openai_circuit_breaker = CircuitBreaker()
 
 
+def _with_chat_settings(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """The request with ai_config.CHAT_REASONING_EFFORT and CHAT_SERVICE_TIER, when it is
+    for CHAT_MODEL and doesn't set them itself. Every chat-model request (chat, tools,
+    journal, profile, digest, categorization) passes through here, by
+    `_request_with_retries` or `guarded_responses_create`."""
+    if kwargs.get("model") != ai_config.CHAT_MODEL:
+        return kwargs
+    settings_for_chat: Dict[str, Any] = {"reasoning": {"effort": ai_config.CHAT_REASONING_EFFORT}}
+    if ai_config.CHAT_SERVICE_TIER:
+        settings_for_chat["service_tier"] = ai_config.CHAT_SERVICE_TIER
+    return {**settings_for_chat, **kwargs}
+
+
 async def guarded_responses_create(client: AsyncOpenAI, **kwargs):
     """`responses.create` behind the shared circuit breaker.
 
@@ -374,6 +387,7 @@ async def guarded_responses_create(client: AsyncOpenAI, **kwargs):
     """
     if openai_circuit_breaker.is_open():
         raise CircuitBreakerOpen("OpenAI circuit breaker is open - failing fast")
+    kwargs = _with_chat_settings(kwargs)
     kwargs.setdefault("store", False)
     try:
         response = await client.responses.create(**kwargs)
@@ -766,6 +780,7 @@ class OpenAIService:
         `timeout` is httpx's, which limits each network step, not the whole request: a
         request given 5 s could still take longer. It is passed as well, as a backstop.)
         """
+        request_kwargs = _with_chat_settings(request_kwargs)
         message_count = len(request_kwargs.get("input") or [])
 
         # Check circuit breaker first - fail fast if OpenAI is having issues
@@ -1121,7 +1136,7 @@ class OpenAIService:
     ) -> Dict:
         """Categorize a document and generate a brief description using AI.
 
-        Uses GPT-5.6's native file support to analyze the actual document content.
+        Uses the chat model's native file support to analyze the actual document content.
         Falls back to extracted text if document URL is not available or if
         OpenAI fails to process the file.
 

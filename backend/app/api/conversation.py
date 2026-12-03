@@ -347,7 +347,7 @@ async def send_message(
         if attached_doc:
             extracted_text = attached_doc.extracted_text
             doc_content_type = attached_doc.content_type
-            # Generate presigned URL for documents and images (for native GPT-5.6 file support)
+            # Generate presigned URL for documents and images (for the chat model's native file support)
             generated_media_url = s3_service.generate_presigned_url(attached_doc.s3_key)  # 15 minutes (default)
 
         # Create user message

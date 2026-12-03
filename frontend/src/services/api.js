@@ -607,7 +607,7 @@ export const adminAPI = {
   backfillEmbeddings: (batchSize = 200) =>
     api.post('/admin/embeddings/backfill', null, { params: { batch_size: batchSize } }),
 
-  // API logs (GPT-5.6 request monitoring)
+  // API logs (OpenAI request monitoring)
   getApiLogs: (params = {}) => api.get('/admin/api-logs', { params }),
 
   // Token management

@@ -10,7 +10,9 @@ Edit `ai_config.py` and update the model constants:
 
 ```python
 # Main conversational AI model
-CHAT_MODEL = "gpt-5.6-sol"  # Change to any OpenAI model
+CHAT_MODEL = "gpt-6.2-sol"  # Any Responses API model; check OpenAI's deprecations page first
+CHAT_REASONING_EFFORT = "medium"  # sent on every CHAT_MODEL request
+CHAT_SERVICE_TIER = "fast"  # OpenAI's Fast tier (2x the standard price); "" for standard
 
 # Audio transcription model
 TRANSCRIPTION_MODEL = "gpt-transcribe"
@@ -27,6 +29,7 @@ All prompts are in `ai_config.py`. Simply edit the prompt text directly.
 Located at the top of `ai_config.py`:
 
 - `CHAT_MODEL` - Main model for conversations, summaries, coaching, etc.
+- `CHAT_REASONING_EFFORT` / `CHAT_SERVICE_TIER` - Sent on every `CHAT_MODEL` request (`openai_service._with_chat_settings`), so a model change can't silently switch to that model's defaults
 - `TRANSCRIPTION_MODEL` - Model for audio transcription
 - `TALK_MODEL` / `TALK_BACKEND_MODEL` / `TALK_VOICE` - iOS Talk mode: the live voice model, the model it delegates lookups and writes to, and the voice. Prompts: `TALK_INSTRUCTIONS` (voice model), `TALK_BACKEND_INSTRUCTIONS` (delegated model), `TALK_JOURNAL_SYNTHESIS_PROMPT` (journal entries from a finished call). Both instruction prompts embed `TALK_SAFETY_BOUNDARIES`, which a test keeps in step with `SYSTEM_PROMPT`. Calls from CarPlay append `TALK_DRIVING_INSTRUCTIONS` (voice) and `TALK_BACKEND_DRIVING_NOTE` (backend) after everything else; CarPlay's one-tap starts append `TALK_OPENINGS[opening]` (voice) and, for "Before a visit", `TALK_BACKEND_OPENING_NOTES` (backend). The client picks these by enum only.
 
@@ -94,8 +97,8 @@ Default responses when AI calls fail:
 ### Change AI Model
 
 ```python
-# Switch to a different OpenAI model
-CHAT_MODEL = "gpt-4o"  # or "gpt-4", "gpt-3.5-turbo", etc.
+# Switch to a different OpenAI model (it must support the Responses API, tools and web search)
+CHAT_MODEL = "gpt-6.2-astra"
 ```
 
 ### Modify Safety Guidelines
@@ -160,15 +163,20 @@ After modifying `ai_config.py`:
 
 ## Example: Switching Models
 
-To switch from GPT-5.6 Sol to a different model:
+To switch from GPT-6.2 Sol to a different model:
 
 ```python
 # Before
-CHAT_MODEL = "gpt-5.6-sol"
+CHAT_MODEL = "gpt-6.2-sol"
 
 # After
-CHAT_MODEL = "gpt-4o"
+CHAT_MODEL = "gpt-6.2-astra"
 ```
+
+Before switching, run the same synthetic cases through both models and compare: the safety
+boundaries (dose changes, diagnoses, prognosis, interactions, 911 and 988), answer length,
+journal entries (no repeats of what the journal already records), JSON validity for the
+profile, and latency. That is how gpt-5.6-sol was replaced on Dec 2, 2026.
 
 Restart backend:
 ```bash

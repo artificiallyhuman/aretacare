@@ -789,6 +789,11 @@ User:
 Assistant:
 {wrap_untrusted(ai_response, source="assistant_message")}
 {lookup_note}
+ALREADY RECORDED: The recent journal above is already saved.
+- Don't create an entry for an event or result it already records (the same symptom episode, lab result, visit, appointment or medication start), even when the user or the assistant mentions it again. Record only what is new about it, such as a changed value, a new date, or what the care team said since.
+- Never create two entries for the same event in one response.
+- When the conversation only went over existing records (a summary, or a question about a past result), create ONE brief entry noting what was asked or discussed, without restating the records.
+
 Create a journal entry for this conversation. Set should_create to true unless this is just a greeting with no substance (like just "hi" or "thanks").
 
 Choose the appropriate entry type:

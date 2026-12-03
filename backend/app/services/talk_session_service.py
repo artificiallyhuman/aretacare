@@ -1054,8 +1054,7 @@ async def _run_sideband(
                   and elapsed >= max_seconds - WRAP_UP_WARNING_SECONDS):
                 await _send_or_reconnect(ws, {
                     "type": "session.instructions.append", "delegation_id": None,
-                    "content": "About one minute remains in this conversation. At the next natural "
-                               "pause, tell the person and help them wrap up.",
+                    "content": ai_config.TALK_WRAP_UP_WARNING,
                 })
                 state["warned"] = True
             if (opening and not state["nudged"] and state["close_sent_at"] is None

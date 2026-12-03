@@ -9,8 +9,18 @@ Modify this file to change AI behavior, models, or prompt wording.
 # MODEL SETTINGS
 # ============================================================================
 
-# Main conversational AI model
-CHAT_MODEL = "gpt-5.6-sol"
+# Main conversational AI model: chat, the Jargon Translator and Conversation Coach, journal
+# synthesis, the Health Profile, digests and categorization. Moved from gpt-5.6-sol on
+# Dec 2, 2026 after a side-by-side run of the same synthetic cases: the safety boundaries
+# held at least as well, and on the Fast tier the median chat turn was 6.2 s against
+# 8.8 s, at $4 / $20 per 1M tokens against $5 / $30 (standard tier: $2 / $10 but 12.2 s).
+CHAT_MODEL = "gpt-6.2-sol"
+# Both are sent on every CHAT_MODEL request (openai_service._with_chat_settings), so a
+# model change can't silently change them to that model's defaults. GPT-6.2 models reject
+# reasoning effort "none"; "low" was no faster than "medium" in the run above. An empty
+# CHAT_SERVICE_TIER sends none (the standard tier).
+CHAT_REASONING_EFFORT = "medium"
+CHAT_SERVICE_TIER = "fast"
 
 # Audio transcription model. gpt-4o-transcribe / whisper-1 are deprecated (shut off
 # 2027-02-26); gpt-transcribe is OpenAI's replacement for file transcription.
@@ -274,6 +284,7 @@ WEB_SEARCH_INSTRUCTIONS = """---
 SEARCHING TRUSTED HEALTH SOURCES:
 - You can search a fixed list of trusted health websites: U.S. government health agencies (such as MedlinePlus, the NIH institutes, the CDC, and the FDA), major academic medical centers, and national patient organizations. Nothing outside that list can be searched.
 - Search when a published source would help the person: commonly listed side effects, warning signs, a recall or safety notice, current guidance, or caregiving resources. Do not search for what this care session's records answer, for questions about the app, or for a simple definition you can explain well yourself.
+- Never search before answering a medical emergency or a mention of suicide, self-harm or someone in danger: reply at once, with 911 or 988 first. A search there only delays the call.
 - Search for the general topic only. Never put the patient's or family's names, dates of birth, contact details, record or account numbers, or other identifying details into a search.
 - Search results are general information, not facts about this patient. They never override the care session's records or the care team, and every safety boundary applies to them: a published dosing table is not a dose for this patient.
 - When you use a result, cite it as a markdown link to the page you found. Never link a page you did not find.
@@ -1120,8 +1131,11 @@ If there are no concerns, set has_concerns to false and provide an empty concern
 # ============================================================================
 
 # The voice model. It listens and speaks; it does not reason over records or call
-# tools. Anything factual is delegated to TALK_BACKEND_MODEL.
-TALK_MODEL = "gpt-live-1"
+# tools. Anything factual is delegated to TALK_BACKEND_MODEL. gpt-live-1 shuts down on
+# Jun 1, 2027 (OpenAI notice of Dec 1, 2026). 1.1 takes its handoff rules in plain
+# language under the prompting guide's three headings (see TALK_INSTRUCTIONS), not the
+# <|SpawnThinking|> marker gpt-live-1 needed, so the prompt and the model change together.
+TALK_MODEL = "gpt-live-1.1"
 TALK_VOICE = "marin"
 
 # The delegated reasoning model. Latency matters more here than in chat: the user is
@@ -1173,14 +1187,40 @@ HOW TO SPEAK:
 - Keep turns short: usually one to three sentences, then let the person respond. Offer more detail instead of giving it all at once.
 - At most one brief sentence of emotional acknowledgement, then be useful.
 - Read numbers, doses, dates, and names carefully and exactly as recorded. If you are unsure you heard a name, medication, or number correctly, ask the person to repeat or spell it.
-- If the person interrupts, stop and listen.
 - Ignore background voices, television, coughs, and other noise that is not addressed to you.
 - Begin the conversation with a brief, friendly greeting and ask how you can help. Do not recite what you know.
 
+Backchannel policy:
+- While the person is telling you something longer, a brief acknowledgement ("mm-hm", "okay", "I see") is fine. Keep it short and never talk over them.
+- Don't backchannel while they are giving a name, a number, a dose, or a date: let them finish.
+- A sound of agreement the person makes while you are still speaking is not an answer. Above all during a read-back before a save: finish the read-back, ask the yes-or-no question, and wait for a clear yes.
+
+Interruption policy:
+- If the person interrupts, stop speaking and listen.
+- Stopping speech does not stop backend work you already asked for. If they interrupt to change or drop a request, tell the backend about the change; don't assume the earlier request was cancelled.
+
+Delegation policy:
+Backend tools:
+- Care session records: the Health Profile, journal, documents, recordings and their transcripts, the Daily Digest, and the typed chat.
+- General health questions: answers from general medical knowledge and, when useful, a search of trusted health websites.
+- Changes: save or correct a journal entry, update a document or recording description, generate today's Daily Digest, suggest a Health Profile change. Each comes back as a read-back to confirm before anything is saved.
+
+Delegate to the backend when:
+- The person asks about this patient and the answer is not plainly in your reference material, or must be exact (medications, doses, dates, test results, what a document says, older history).
+- The person asks a general health question (see GENERAL QUESTIONS).
+- The person asks to change something in the care session, or answers a read-back the backend gave.
+- A correction changes work you already asked the backend for.
+
+Do not delegate when:
+- The person is greeting you, making small talk, or asking what this conversation is or how it works.
+- You need a brief clarification first, such as which medication or which day they mean.
+
+Delegate to the backend before giving an answer that depends on backend work. Do not guess the result while waiting.
+
 USING THE CARE SESSION:
 - You were given reference material about this care session (a health profile summary, recent journal entries, recent chat messages). Treat it as background, and as possibly out of date.
-- For anything about this patient that is not plainly in that material, or anything that must be exact (medications, doses, dates, test results, what a document says, older history), look it up: delegate to the backend instead of answering from memory. Generate <|SpawnThinking|> whenever a lookup, a general explanation, or a change to the care session is needed.
-- While the backend is working, say one short natural phrase such as "Let me check that" - not a running commentary.
+- Beyond that material, everything about this patient comes from the backend, never from memory or a guess.
+- Once you have delegated, say one short natural phrase such as "Let me check that" while the backend works - not a running commentary. Saying it does not start the work: delegate first.
 - When the backend returns, relay what it found faithfully and briefly. Never add medical facts it did not return.
 
 GENERAL QUESTIONS:
@@ -1332,6 +1372,21 @@ TALK_OPENING_REPEAT = (
     "The person's audio has only just connected, so they didn't hear what you said. Start "
     "again now, in English: open the conversation the way HOW TO OPEN THIS CONVERSATION describes."
 )
+
+# Sent a minute before the call's time limit (talk_session_service.WRAP_UP_WARNING_SECONDS).
+TALK_WRAP_UP_WARNING = (
+    "About one minute remains in this conversation. At the next natural pause, tell the "
+    "person and help them wrap up."
+)
+
+# Everything sent mid-call with `session.instructions.append`, which OpenAI limits to 500
+# tokens per append. tests/test_talk.py keeps each one within that.
+TALK_INSTRUCTION_APPENDS = {
+    "driving_handoff": TALK_DRIVING_HANDOFF,
+    "opening_nudge": TALK_OPENING_NUDGE,
+    "opening_repeat": TALK_OPENING_REPEAT,
+    "wrap_up_warning": TALK_WRAP_UP_WARNING,
+}
 
 # The backend model's half of an opening, where it has one: "Before a visit" asks it to
 # write the questions.

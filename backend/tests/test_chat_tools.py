@@ -554,3 +554,19 @@ def test_document_categorization_past_its_deadline_falls_back(fake_openai):
         extracted_text="Potassium 4.1", deadline=time_module.monotonic() - 1,
     ))
     assert result["category"] == ai_config.FALLBACK_DOCUMENT_CATEGORY and fake.calls == []
+
+
+def test_chat_model_requests_carry_the_pinned_effort_and_tier():
+    # Every CHAT_MODEL request sends CHAT_REASONING_EFFORT and CHAT_SERVICE_TIER, so a model
+    # change can't silently take the new model's defaults; other models and a request's own
+    # settings are kept.
+    from app.services.openai_service import _with_chat_settings
+
+    pinned = _with_chat_settings({"model": ai_config.CHAT_MODEL, "input": []})
+    assert pinned["reasoning"] == {"effort": ai_config.CHAT_REASONING_EFFORT}
+    assert pinned.get("service_tier") == (ai_config.CHAT_SERVICE_TIER or None)
+    assert ai_config.CHAT_REASONING_EFFORT != "none"  # GPT-6.2 models reject it
+    explicit = {"model": ai_config.CHAT_MODEL, "reasoning": {"effort": "low"}, "service_tier": "default"}
+    assert _with_chat_settings(explicit) == explicit
+    other = {"model": ai_config.TALK_BACKEND_MODEL}
+    assert _with_chat_settings(other) == other

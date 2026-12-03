@@ -90,7 +90,7 @@ THUMBNAIL_RESERVE_SECONDS = 15
 MAX_FILE_SIZE = 30 * 1024 * 1024  # 30MB (OpenAI file URL limit is 32MB)
 MAX_CONVERSATION_FILE_SIZE = 30 * 1024 * 1024  # 30MB for conversation uploads
 
-# Image formats supported by OpenAI GPT-5.6
+# Image formats the chat model accepts as image input
 OPENAI_SUPPORTED_IMAGE_FORMATS = ['JPEG', 'PNG', 'GIF', 'WEBP']
 
 

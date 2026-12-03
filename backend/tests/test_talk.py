@@ -114,6 +114,26 @@ def test_chat_and_voice_prompts_carry_the_emergency_and_crisis_lines():
             assert line in prompt
 
 
+def test_the_voice_prompt_follows_the_gpt_live_1_1_template():
+    # OpenAI's GPT-Live prompting guide: keep the template's three policy headings, and
+    # describe handoffs in plain language. The <|SpawnThinking|> marker was gpt-live-1's.
+    assert ai_config.TALK_MODEL == "gpt-live-1.1"
+    prompt = ai_config.TALK_INSTRUCTIONS
+    for heading in ("Backchannel policy:", "Interruption policy:", "Delegation policy:",
+                    "Backend tools:", "Delegate to the backend when:", "Do not delegate when:"):
+        assert f"\n{heading}\n" in prompt
+    assert "SpawnThinking" not in prompt
+    # 1.1 hears the person while it speaks: an "mm-hm" during a read-back is not a yes.
+    assert "wait for a clear yes" in prompt
+
+
+def test_every_mid_call_instruction_fits_one_append():
+    # session.instructions.append takes at most 500 tokens. Characters / 4 is the usual
+    # estimate for English; 1,800 characters leaves room for words that split.
+    for name, text in ai_config.TALK_INSTRUCTION_APPENDS.items():
+        assert len(text) <= 1800, f"{name} is {len(text)} characters"
+
+
 # --- starting a call -------------------------------------------------------
 
 def test_start_is_refused_while_the_feature_is_off(client, db, alice, monkeypatch):

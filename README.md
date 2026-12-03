@@ -138,7 +138,7 @@ Edit `backend/requirements.in`, then regenerate the lockfile with the `pip-compi
 | Frontend | React 18, Vite, Tailwind CSS |
 | iOS App | SwiftUI (iOS 17+), `@Observable @MainActor` ViewModels, XcodeGen, KeychainAccess, MarkdownUI, RevenueCat (subscriptions), WebRTC (Talk), CarPlay (iOS 26.4+), iPad-optimized layouts |
 | Backend | FastAPI, SQLAlchemy, PostgreSQL + pgvector (33 tables), Redis (shared rate limiting) |
-| AI | OpenAI GPT-5.6 Sol, gpt-transcribe, text-embedding-3-small |
+| AI | OpenAI GPT-6.2 Sol (chat, Fast tier), GPT-Live-1.1 with GPT-6 Luna (Talk), gpt-transcribe, text-embedding-3-small |
 | Storage | AWS S3 |
 | Monitoring | Sentry (errors/crashes, strict PII scrubbing, disabled without a DSN) |
 | Deployment | Docker Compose, Render |
