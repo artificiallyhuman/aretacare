@@ -6,6 +6,9 @@ No network: the OpenAI client is a scripted fake.
 import asyncio
 import importlib
 import json
+import random
+import re
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -217,6 +220,62 @@ def test_source_addresses_are_cleaned_and_non_pages_refused():
     assert clean(INSPECTION) is None
     assert clean("https://evil.example/medlineplus.gov") is None
     assert clean("javascript:alert(1)") is None
+
+
+# The patterns the one-pass scanners replaced (quadratic on runs of "[" or "<img": CodeQL
+# py/polynomial-redos). The scanners must find exactly what these found.
+OLD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+OLD_INLINE = re.compile(r"[ \t]*\(\[([^\]]+)\]\((https?://[^)\s]+)\)\)")
+OLD_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)\s]*(?:\s+\"[^\"]*\")?\)")
+OLD_HTML_IMAGE = re.compile(r"<\s*img\b[^>]*>", re.IGNORECASE)
+# Pieces of links and images, weighted so most random texts hold whole or broken ones.
+PIECES = {"[": 6, "]": 3, "](": 6, "(": 2, ")": 5, "![": 3, "([": 5, " ([": 3, "))": 4, " ": 3, "\t": 1,
+          "\n": 1, '"': 2, "a": 4, "_": 1, "http://": 3, "https://x.org/p": 5, "x.org))": 2, "x": 3, "<": 1,
+          "<img": 1, "<IMG": 1, "< img": 1, "imgs": 1, ">": 1}
+
+
+def test_link_and_image_scanning_matches_the_old_patterns():
+    rng = random.Random(20261202)
+    pieces, weights = list(PIECES), list(PIECES.values())
+    matched = {"links": 0, "inline": 0, "images": 0, "html": 0}
+    for _ in range(20_000):
+        text = "".join(rng.choices(pieces, weights, k=rng.randint(1, 24)))
+        links = service_module._markdown_links(text)
+        assert links == [(m.start(), m.end(), m.group(1), m.group(2)) for m in OLD_LINK.finditer(text)], text
+        inline = service_module._inline_citations(text)
+        assert inline == [(m.start(), m.end(), m.group(1), m.group(2)) for m in OLD_INLINE.finditer(text)], text
+        images = service_module._markdown_images(text)
+        assert [span[:3] for span in images] == [
+            (m.start(), m.end(), m.group(1)) for m in OLD_IMAGE.finditer(text)], text
+        html = service_module._html_images(text)
+        assert html == [(m.start(), m.end()) for m in OLD_HTML_IMAGE.finditer(text)], text
+        old = OLD_HTML_IMAGE.sub("", OLD_IMAGE.sub(lambda m: m.group(1), text))
+        assert service_module._strip_markdown_images(text) == old, text
+        for kind, found in (("links", links), ("inline", inline), ("images", images), ("html", html)):
+            matched[kind] += bool(found)
+    # The comparison means something only if the random texts hold plenty of each (a whole
+    # inline citation needs four pieces in order, so it is rarer).
+    assert matched["links"] >= 300 and matched["images"] >= 300 and matched["html"] >= 300, matched
+    assert matched["inline"] >= 100, matched
+
+
+def test_link_and_image_scanning_takes_one_pass():
+    worst = [
+        "[" * 200_000,
+        "[](http://" + "[!](http://" * 20_000,
+        "([" * 100_000,
+        " " * 200_000 + "x",
+        "![" * 100_000,
+        '![](x "' * 30_000,
+        "<img" * 50_000,
+        "a" * 200_000,
+    ]
+    for text in worst:
+        began = time.perf_counter()
+        service_module._strip_markdown_images(text)
+        service_module._filter_citation_links(text)
+        service_module._tidy_source_links(text)
+        assert time.perf_counter() - began < 2, text[:20]
 
 
 def test_chat_search_links_are_cleaned_and_other_links_left_alone(fake_openai):

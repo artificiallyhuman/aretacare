@@ -110,15 +110,147 @@ def _log_web_searches(response: Any, feature: str) -> None:
     if count:
         logger.info("%s: %d trusted-source web search(es)", feature, count)
 
-# Matches markdown links: [text](url). The URL captures up to the closing paren.
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+# --- finding links and images in model output, in one pass ----------------------
+# These replace regexes that took time proportional to the square of the input on runs of
+# "[" or "<img" (CodeQL py/polynomial-redos, Dec 2, 2026; 20,000 "[" took 0.7 s, and chat
+# replies have no length cap): each start re-read everything up to the next "]". Here a
+# search for the next "]", ")" or quote is reused by every start it still answers, so each
+# character is read a bounded number of times. They match exactly what the regexes did
+# (tests/test_web_search.py compares them on random text):
+#   link             \[([^\]]+)\]\((https?://[^)\s]+)\)
+#   inline citation  [ \t]*\(\[([^\]]+)\]\((https?://[^)\s]+)\)\)
+#   image            !\[([^\]]*)\]\([^)\s]*(?:\s+"[^"]*")?\)
+#   HTML image       <\s*img\b[^>]*>  (any case)
 
-# Matches markdown images: ![alt](url), including bare/empty alt text and any scheme.
-# Applied to every model response — see _strip_markdown_images().
-_MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)\s]*(?:\s+\"[^\"]*\")?\)")
+_URL_END_RE = re.compile(r"[)\s]")
+_NOT_SPACE_RE = re.compile(r"\S")
 
-# Matches raw <img ...> tags in case the model emits HTML rather than markdown.
-_HTML_IMG_RE = re.compile(r"<\s*img\b[^>]*>", re.IGNORECASE)
+
+class _Ahead:
+    """The next position of something in a text at or after a position, remembered while it
+    still answers: a scan's starts only move forward, so each search runs over new text."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self._last: Dict[Any, tuple] = {}
+
+    def find(self, key: Any, pos: int) -> int:
+        """Next index of `key` (a substring, or a compiled pattern) at or after `pos`;
+        len(text) when there is none."""
+        asked, found = self._last.get(key, (-1, -1))
+        if asked <= pos <= found:
+            return found
+        if isinstance(key, str):
+            found = self.text.find(key, pos)
+        else:
+            match = key.search(self.text, pos)
+            found = match.start() if match else -1
+        found = len(self.text) if found < 0 else found
+        self._last[key] = (pos, found)
+        return found
+
+
+def _is_http_url(url: str) -> bool:
+    return (url.startswith("http://") and len(url) > 7) or (url.startswith("https://") and len(url) > 8)
+
+
+def _scan_links(text: str, opener: str = "[", empty_label: bool = False, http_only: bool = True,
+                title: bool = False, closer: str = ")") -> List[tuple]:
+    """(start, end, label, url) for each `opener label ](url closer`, left to right without
+    overlaps, as re.finditer would give them. `empty_label` allows "[]", `http_only` asks for
+    an http(s) address, `title` allows `url "title"` (images)."""
+    found: List[tuple] = []
+    ahead = _Ahead(text)
+    size = len(text)
+    pos = 0
+    while True:
+        start = text.find(opener, pos)
+        if start < 0:
+            return found
+        label_at = start + len(opener)
+        close = ahead.find("]", label_at)
+        if close >= size:
+            return found  # no "]" left, so nothing after this can match either
+        end = None
+        if (empty_label or close > label_at) and text.startswith("(", close + 1):
+            url_at = close + 2
+            stop = ahead.find(_URL_END_RE, url_at)
+            url = text[url_at:stop]
+            if not http_only or _is_http_url(url):
+                if text.startswith(closer, stop):
+                    end = stop + len(closer)
+                elif title and stop < size:  # whitespace, then "title", then ")"
+                    quote = ahead.find(_NOT_SPACE_RE, stop)
+                    if text.startswith('"', quote):
+                        last = ahead.find('"', quote + 1)
+                        if text.startswith(")", last + 1):
+                            end = last + 2
+        if end is None:
+            pos = start + 1
+            continue
+        found.append((start, end, text[label_at:close], url))
+        pos = end
+
+
+def _markdown_links(text: str) -> List[tuple]:
+    """(start, end, label, url) for each markdown link to an http(s) address."""
+    return _scan_links(text)
+
+
+def _inline_citations(text: str) -> List[tuple]:
+    """(start, end, label, url) for each "([site](url))" the search adds after a sentence,
+    with the spaces or tabs before it."""
+    found = []
+    previous_end = 0
+    for start, end, label, url in _scan_links(text, opener="([", closer="))"):
+        while start > previous_end and text[start - 1] in " \t":
+            start -= 1
+        found.append((start, end, label, url))
+        previous_end = end
+    return found
+
+
+def _markdown_images(text: str) -> List[tuple]:
+    """(start, end, alt text, address) for each markdown image, any scheme."""
+    return _scan_links(text, opener="![", empty_label=True, http_only=False, title=True)
+
+
+def _html_images(text: str) -> List[tuple]:
+    """(start, end) for each `<img ...>` tag, in any case."""
+    found = []
+    ahead = _Ahead(text)
+    size = len(text)
+    pos = 0
+    while True:
+        start = text.find("<", pos)
+        if start < 0:
+            return found
+        name = ahead.find(_NOT_SPACE_RE, start + 1)
+        after = name + 3
+        # ASCII case only, as browsers read tag names (the regex's IGNORECASE also took
+        # "İmg", which no browser treats as an image).
+        if text[name:after].lower() == "img" and not (after < size and (text[after].isalnum() or text[after] == "_")):
+            close = ahead.find(">", after)
+            if close >= size:
+                return found  # no ">" left
+            found.append((start, close + 1))
+            pos = close + 1
+        else:
+            pos = start + 1
+
+
+def _replace_spans(text: str, spans: List[tuple], replace) -> str:
+    """`text` with each (start, end, ...) span replaced by `replace(span)`."""
+    if not spans:
+        return text
+    parts = []
+    last = 0
+    for span in spans:
+        parts.append(text[last:span[0]])
+        parts.append(replace(span))
+        last = span[1]
+    parts.append(text[last:])
+    return "".join(parts)
 
 
 def _strip_markdown_images(text: str) -> str:
@@ -138,8 +270,8 @@ def _strip_markdown_images(text: str) -> str:
     if not text:
         return text
 
-    stripped = _MARKDOWN_IMAGE_RE.sub(lambda m: m.group(1), text)
-    stripped = _HTML_IMG_RE.sub("", stripped)
+    stripped = _replace_spans(text, _markdown_images(text), lambda span: span[2])
+    stripped = _replace_spans(stripped, _html_images(stripped), lambda _span: "")
 
     if stripped != text:
         logger.warning("Stripped image markup from AI output before returning it to a client.")
@@ -173,19 +305,18 @@ def _filter_citation_links(text: str) -> str:
 
     rejected: list[str] = []
 
-    def _replace(match: re.Match) -> str:
-        label = match.group(1)
-        url = match.group(2)
+    def _replace(span: tuple) -> str:
+        start, end, label, url = span
         try:
             host = urlparse(url).hostname or ""
         except Exception:
             host = ""
         if _host_is_approved(host):
-            return match.group(0)
+            return text[start:end]
         rejected.append(url)
         return f"{label} (Confirm with your care team)"
 
-    filtered = _MARKDOWN_LINK_RE.sub(_replace, text)
+    filtered = _replace_spans(text, _markdown_links(text), _replace)
     if rejected:
         logger.warning(
             "Stripped %d non-approved citation link(s) from AI output: %s",
@@ -210,9 +341,6 @@ _TRACKING_PARAMS = frozenset({
     "cdc_aa_refval",                                     # CDC redirects
     "force_isolation", "sc_lang",
 })
-
-# "([medlineplus.gov](https://...))": the citation the search adds after a sentence.
-_INLINE_CITATION_RE = re.compile(r"[ \t]*\(\[([^\]]+)\]\((https?://[^)\s]+)\)\)")
 
 # The links section the Jargon Translator ("Sources") and the Coach ("Helpful Resources")
 # end with: the heading line and everything after it.
@@ -268,8 +396,8 @@ def _tidy_source_links(text: str, keep=None) -> str:
         cleaned = _clean_source_url(url)
         return cleaned if cleaned and (keep is None or keep(cleaned)) else None
 
-    def inline(match: re.Match) -> str:
-        label, url = match.group(1), match.group(2)
+    def inline(span: tuple) -> str:
+        _start, _end, label, url = span
         cleaned = clean(url)
         if cleaned is None:
             return ""
@@ -277,11 +405,13 @@ def _tidy_source_links(text: str, keep=None) -> str:
             label = urlsplit(cleaned).hostname or label
         return f" ([{label}]({cleaned}))"
 
-    def plain(match: re.Match) -> str:
-        cleaned = clean(match.group(2))
-        return match.group(1) if cleaned is None else f"[{match.group(1)}]({cleaned})"
+    def plain(span: tuple) -> str:
+        _start, _end, label, url = span
+        cleaned = clean(url)
+        return label if cleaned is None else f"[{label}]({cleaned})"
 
-    return _MARKDOWN_LINK_RE.sub(plain, _INLINE_CITATION_RE.sub(inline, text))
+    text = _replace_spans(text, _inline_citations(text), inline)
+    return _replace_spans(text, _markdown_links(text), plain)
 
 
 def _rebuild_source_list(text: str, findings: Dict[str, Any], heading: str, fallback_query: str = "") -> str:
@@ -302,11 +432,11 @@ def _rebuild_source_list(text: str, findings: Dict[str, Any], heading: str, fall
     body, listed = (text[:match.start()], text[match.end():]) if match else (text, "")
     heading = f"## {match.group(1)}" if match else heading
 
-    body = _INLINE_CITATION_RE.sub("", body)
+    body = _replace_spans(body, _inline_citations(body), lambda _span: "")
     body = _tidy_source_links(body, keep=lambda url: url in results).rstrip()
 
     entries: List[tuple] = []
-    for label, url in _MARKDOWN_LINK_RE.findall(listed):
+    for _start, _end, label, url in _markdown_links(listed):
         cleaned = _clean_source_url(url)
         if cleaned and cleaned in results and all(cleaned != u for u, _ in entries):
             entries.append((cleaned, titles.get(cleaned) or label))
@@ -1291,7 +1421,8 @@ class OpenAIService:
         _log_web_searches(response, "talk_web_search")
         # Spoken, so no URLs: the model adds inline citations as markdown links
         # ("([fda.gov](https://...))"); keep their labels. The sources follow by name.
-        answer = _MARKDOWN_LINK_RE.sub(lambda m: m.group(1), _response_text(response) or "").strip()
+        reply = _response_text(response) or ""
+        answer = _replace_spans(reply, _markdown_links(reply), lambda span: span[2]).strip()
         if not answer:
             return None
         sources = _cited_sources(response)
