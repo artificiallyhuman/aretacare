@@ -8,7 +8,7 @@ import time
 import asyncio
 from collections import deque
 from threading import Lock
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 # Exception types that should trigger a retry (transient failures)
@@ -52,9 +52,10 @@ def trusted_web_search_tool() -> Dict[str, Any]:
     }
 
 
-def _cited_sources(response: Any, limit: int = 4) -> List[str]:
-    """`Title (host)` for each distinct trusted page cited in a Responses result."""
-    found: List[str] = []
+def _citations(response: Any) -> List[tuple]:
+    """(clean url, title) for each distinct page a Responses result cites, in order. Pages
+    that aren't ones to cite (_clean_source_url) are left out."""
+    found: List[tuple] = []
     seen = set()
     for item in getattr(response, "output", None) or []:
         if getattr(item, "type", None) != "message":
@@ -63,17 +64,36 @@ def _cited_sources(response: Any, limit: int = 4) -> List[str]:
             for note in getattr(part, "annotations", None) or []:
                 if getattr(note, "type", None) != "url_citation":
                     continue
-                url = getattr(note, "url", "") or ""
-                try:
-                    host = (urlparse(url).hostname or "").lower()
-                except Exception:
-                    host = ""
-                if not _host_is_approved(host) or url in seen:
+                url = _clean_source_url(getattr(note, "url", "") or "")
+                if not url or url in seen:
                     continue
                 seen.add(url)
-                title = (getattr(note, "title", "") or "").strip() or host
-                found.append(f"{title} ({host.removeprefix('www.')})")
-    return found[:limit]
+                found.append((url, " ".join((getattr(note, "title", "") or "").split())))
+    return found
+
+
+def _search_findings(response: Any) -> Dict[str, Any]:
+    """What a reply's searches actually found: `searched` (whether any ran), `results` (the
+    clean address of every page they returned, from `web_search_call.action.sources`, plus
+    every page cited) and `cited` (see _citations)."""
+    results = set()
+    searched = False
+    for item in getattr(response, "output", None) or []:
+        if getattr(item, "type", None) != "web_search_call":
+            continue
+        searched = True
+        for source in getattr(getattr(item, "action", None), "sources", None) or []:
+            url = _clean_source_url(getattr(source, "url", "") or "")
+            if url:
+                results.add(url)
+    cited = _citations(response)
+    results.update(url for url, _ in cited)
+    return {"searched": searched, "results": results, "cited": cited}
+
+
+def _cited_sources(response: Any, limit: int = 4) -> List[str]:
+    """`Title (site)` for each distinct trusted page cited in a Responses result."""
+    return [f"{title or _site_name(url)} ({_site_name(url)})" for url, title in _citations(response)][:limit]
 
 
 def _count_web_searches(response: Any) -> int:
@@ -173,6 +193,140 @@ def _filter_citation_links(text: str) -> str:
             ", ".join(rejected[:5]),
         )
     return filtered
+
+
+# --- links to pages the trusted-source search found ---------------------------
+# The search's index hands back addresses as it stored them: tagged `utm_source=openai`,
+# sometimes on a host the site doesn't serve (www.medlineplus.gov; MedlinePlus is at
+# medlineplus.gov), sometimes with a doubled slash (www.heart.org//en/...). Every link to a
+# trusted site in a reply that offered the search goes through _clean_source_url.
+_CANONICAL_SOURCE_HOSTS = {"www.medlineplus.gov": "medlineplus.gov"}
+
+# Query parameters the index's addresses carry that only track a visit, or arrived garbled
+# (`force_isolation=true)people` on a Cleveland Clinic page). The rest are kept: some pages
+# need theirs (DailyMed's `setid`).
+_TRACKING_PARAMS = frozenset({
+    "cauid", "geo", "invsrc", "mc_id", "placementsite",   # Mayo Clinic
+    "cdc_aa_refval",                                     # CDC redirects
+    "force_isolation", "sc_lang",
+})
+
+# "([medlineplus.gov](https://...))": the citation the search adds after a sentence.
+_INLINE_CITATION_RE = re.compile(r"[ \t]*\(\[([^\]]+)\]\((https?://[^)\s]+)\)\)")
+
+# The links section the Jargon Translator ("Sources") and the Coach ("Helpful Resources")
+# end with: the heading line and everything after it.
+_SOURCE_SECTION_RE = re.compile(r"(?m)^#{1,3}[ \t]*(Sources|Helpful Resources)[ \t]*$")
+
+
+def _site_name(url: str) -> str:
+    """The trusted domain a page belongs to ("clevelandclinic.org" for my.clevelandclinic.org)."""
+    host = (urlsplit(url).hostname or "").lower()
+    for domain in APPROVED_CITATION_DOMAINS:
+        if host == domain or host.endswith("." + domain):
+            return domain
+    return host.removeprefix("www.")
+
+
+def _clean_source_url(url: str) -> Optional[str]:
+    """The address to show for a page on a trusted site, or None when it isn't one to link:
+    off TRUSTED_HEALTH_DOMAINS, a forum, or a data page (ai_config.UNCITABLE_SOURCE_*).
+    Drops `utm_` tags, collapses doubled slashes and corrects hosts the sites don't serve."""
+    try:
+        parts = urlsplit((url or "").strip())
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not _host_is_approved(host):
+        return None
+    if any(host == h or host.endswith("." + h) for h in ai_config.UNCITABLE_SOURCE_HOSTS):
+        return None
+    path = re.sub(r"/{2,}", "/", parts.path or "/")
+    if any(p in path.lower() for p in ai_config.UNCITABLE_SOURCE_PATHS):
+        return None
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                       if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS])
+    return urlunsplit(("https", _CANONICAL_SOURCE_HOSTS.get(host, host), path, query, parts.fragment))
+
+
+def _tidy_source_links(text: str, keep=None) -> str:
+    """Clean every link to a trusted site (_clean_source_url). One that isn't a page to link
+    keeps its words only, or goes entirely when it is an inline citation (its words are just
+    the site's name). `keep(url)` can refuse more pages (the tools' links must be pages their
+    search returned). Links to other sites are left alone: chat isn't link-filtered (see
+    CLAUDE.md, Security Invariants)."""
+    if not text:
+        return text
+
+    def clean(url: str) -> Optional[str]:
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            return url
+        if not _host_is_approved(host):
+            return url
+        cleaned = _clean_source_url(url)
+        return cleaned if cleaned and (keep is None or keep(cleaned)) else None
+
+    def inline(match: re.Match) -> str:
+        label, url = match.group(1), match.group(2)
+        cleaned = clean(url)
+        if cleaned is None:
+            return ""
+        if cleaned != url and label.lower() == (urlsplit(url).hostname or "").lower():
+            label = urlsplit(cleaned).hostname or label
+        return f" ([{label}]({cleaned}))"
+
+    def plain(match: re.Match) -> str:
+        cleaned = clean(match.group(2))
+        return match.group(1) if cleaned is None else f"[{match.group(1)}]({cleaned})"
+
+    return _MARKDOWN_LINK_RE.sub(plain, _INLINE_CITATION_RE.sub(inline, text))
+
+
+def _rebuild_source_list(text: str, findings: Dict[str, Any], heading: str, fallback_query: str = "") -> str:
+    """The Jargon Translator's and Coach's links, kept to pages their search returned.
+
+    The model writes the list itself and has linked pages the search never returned, named a
+    page by a topic it isn't about ("How a walking boot limits ..." for an os trigonum
+    syndrome page) and repeated each source as an inline citation. So inline citations are
+    taken out of the text, and the list keeps the model's entries that the search returned,
+    named by the pages' own titles when known. Pages cited inline fill it up only when fewer
+    than two entries are left: an inline citation can back a passing remark (a plantar
+    fasciitis page for "CAM boot"). If none is left, a search page for `fallback_query` on a
+    trusted site (or MedlinePlus' health topics) is listed.
+    """
+    results = findings.get("results") or set()
+    titles = dict(findings.get("cited") or [])
+    match = _SOURCE_SECTION_RE.search(text)
+    body, listed = (text[:match.start()], text[match.end():]) if match else (text, "")
+    heading = f"## {match.group(1)}" if match else heading
+
+    body = _INLINE_CITATION_RE.sub("", body)
+    body = _tidy_source_links(body, keep=lambda url: url in results).rstrip()
+
+    entries: List[tuple] = []
+    for label, url in _MARKDOWN_LINK_RE.findall(listed):
+        cleaned = _clean_source_url(url)
+        if cleaned and cleaned in results and all(cleaned != u for u, _ in entries):
+            entries.append((cleaned, titles.get(cleaned) or label))
+    if len(entries) < 2:
+        entries += [(url, title) for url, title in findings.get("cited") or []
+                    if all(url != u for u, _ in entries)]
+    def words(value: str) -> str:
+        return " ".join(value.split()).replace("[", "(").replace("]", ")")
+
+    lines = []
+    for url, title in entries[:3]:
+        lines.append(f"- [{words(title or _site_name(url))}]({url}) ({_site_name(url)})")
+    if not lines:
+        query = words(fallback_query)
+        if query:
+            lines.append(f"- [Search Mayo Clinic for “{query}”]"
+                         f"(https://www.mayoclinic.org/search/search-results?q={quote_plus(query)})")
+        else:
+            lines.append("- [MedlinePlus health topics](https://medlineplus.gov/healthtopics.html)")
+    return f"{body}\n\n{heading}\n\n" + "\n".join(lines)
 
 
 def wrap_untrusted(text: str, source: str = "user_content") -> str:
@@ -597,6 +751,7 @@ class OpenAIService:
         tool_runner: Optional[Any] = None,
         reply_deadline: Optional[float] = None,
         web_search: bool = False,
+        search_findings: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         """Create chat completion with error handling, timeout, retry logic, and circuit breaker.
 
@@ -612,7 +767,10 @@ class OpenAIService:
 
         `web_search` offers the trusted-domain search (trusted_web_search_tool) when
         WEB_SEARCH_ENABLED is on. The model decides whether to use it. If OpenAI rejects
-        the request with it (400), the reply is written without any tools.
+        the request with it (400), the reply is written without any tools. Links to trusted
+        sites in such a reply are cleaned (_tidy_source_links). A `search_findings` dict
+        (no lookups) is filled with what the search returned (_search_findings), for callers
+        that check their links against it.
 
         Includes:
         - Circuit breaker to fail fast during extended outages
@@ -630,15 +788,19 @@ class OpenAIService:
         search_tools = [trusted_web_search_tool()] if web_search and web_search_enabled() else []
 
         if tool_runner is not None:
-            return await self._complete_with_lookups(
+            text = await self._complete_with_lookups(
                 request_kwargs, feature, user_id, tool_runner,
                 reply_deadline=reply_deadline, extra_tools=search_tools,
             )
+            return _tidy_source_links(text) if search_tools else text
 
         if search_tools:
+            search_kwargs: Dict[str, Any] = {**request_kwargs, "tools": search_tools}
+            if search_findings is not None:
+                search_kwargs["include"] = ["web_search_call.action.sources"]
             try:
                 response = await self._request_with_retries(
-                    {**request_kwargs, "tools": search_tools}, feature, user_id,
+                    search_kwargs, feature, user_id,
                     raise_bad_request=True, deadline=reply_deadline,
                 )
             except BadRequestError:
@@ -646,9 +808,12 @@ class OpenAIService:
                 response = await self._request_with_retries(
                     request_kwargs, feature, user_id, deadline=reply_deadline
                 )
-            if response is not None:
-                _log_web_searches(response, feature)
-            return None if response is None else _response_text(response)
+            if response is None:
+                return None
+            _log_web_searches(response, feature)
+            if search_findings is not None:
+                search_findings.update(_search_findings(response))
+            return _tidy_source_links(_response_text(response))
 
         response = await self._request_with_retries(request_kwargs, feature, user_id, deadline=reply_deadline)
         return None if response is None else _response_text(response)
@@ -1020,15 +1185,19 @@ class OpenAIService:
             messages.append({"role": "system", "content": ai_config.WEB_SEARCH_INSTRUCTIONS})
         messages.append({"role": "user", "content": prompt})
 
+        findings: Dict[str, Any] = {}
         response = await self._create_chat_completion(
             messages,
             feature="jargon_translator",
             user_id=user_id,
             max_output_tokens=TOOLS_MAX_OUTPUT_TOKENS,
             web_search=search,
+            search_findings=findings if search else None,
         )
 
         if response:
+            if search:
+                response = _rebuild_source_list(response, findings, "## Sources", fallback_query=medical_term)
             # Server-side citation allowlist enforcement — drops any markdown links
             # the model produced that aren't on the trusted-domain list.
             response = _filter_citation_links(response)
@@ -1076,15 +1245,20 @@ class OpenAIService:
             messages.append({"role": "system", "content": ai_config.WEB_SEARCH_INSTRUCTIONS})
         messages.append({"role": "user", "content": prompt})
 
+        findings: Dict[str, Any] = {}
         response = await self._create_chat_completion(
             messages,
             feature="conversation_coach",
             user_id=user_id,
             max_output_tokens=TOOLS_MAX_OUTPUT_TOKENS,
             web_search=search,
+            search_findings=findings if search else None,
         )
 
         if response:
+            # No search fallback from the situation: it can name the patient.
+            if search:
+                response = _rebuild_source_list(response, findings, "## Helpful Resources")
             response = _filter_citation_links(response)
             return {"content": response}
         else:

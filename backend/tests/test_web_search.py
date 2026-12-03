@@ -45,8 +45,17 @@ def fake_openai(monkeypatch):
     return install
 
 
-def _search_call():
-    return SimpleNamespace(type="web_search_call", id="ws_1", status="completed")
+def _search_call(*urls):
+    """A finished search; `urls` are the pages it returned (`action.sources`)."""
+    return SimpleNamespace(type="web_search_call", id="ws_1", status="completed",
+                           action=SimpleNamespace(sources=[SimpleNamespace(type="url", url=u) for u in urls]))
+
+
+def _cited_reply(text, citations, *extra):
+    """A reply whose text cites pages inline: `citations` is [(url, title)]."""
+    notes = [SimpleNamespace(type="url_citation", url=u, title=t, start_index=0, end_index=1) for u, t in citations]
+    message = SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text=text, annotations=notes)])
+    return SimpleNamespace(output_text=text, usage=None, output=[*extra, message])
 
 
 def _reply(text, *extra):
@@ -165,7 +174,7 @@ def test_tools_search_trusted_sources_and_drop_other_links(fake_openai):
         "A1C measures average blood sugar.\n\n## Sources\n"
         "- [MedlinePlus: A1C](https://medlineplus.gov/lab-tests/hemoglobin-a1c-hba1c-test/)\n"
         "- [Random blog](https://blog.example/a1c)",
-        _search_call(),
+        _search_call("https://medlineplus.gov/lab-tests/hemoglobin-a1c-hba1c-test/"),
     ))
 
     jargon = asyncio.run(service_module.openai_service.translate_jargon("A1C"))
@@ -178,6 +187,114 @@ def test_tools_search_trusted_sources_and_drop_other_links(fake_openai):
         assert _web_tools(request) == [service_module.trusted_web_search_tool()]
         assert ai_config.WEB_SEARCH_INSTRUCTIONS in _system_texts(request)
         assert "Search the trusted health sites" in request["input"][-1]["content"]
+        # What the search returned is asked for, so the links can be checked against it.
+        assert request["include"] == ["web_search_call.action.sources"]
+
+
+# --- the links themselves ---------------------------------------------------------
+
+OS_TRIGONUM = "https://my.clevelandclinic.org/health/diseases/24549-os-trigonum-syndrome"
+INSPECTION = ("https://es.medicare.gov/api/care-compare/nursing-home/999999/inspections/health/report/"
+              "health-inspection?as_attachment=true&utm_source=openai#page=10")
+
+
+def test_source_addresses_are_cleaned_and_non_pages_refused():
+    clean = service_module._clean_source_url
+    # The index's tag, a host MedlinePlus doesn't serve, a doubled slash, marketing tags.
+    assert clean("https://www.medlineplus.gov/ency/patientinstructions/000548.htm?utm_source=openai") \
+        == "https://medlineplus.gov/ency/patientinstructions/000548.htm"
+    assert clean("https://www.heart.org//en/health-topics/heart-failure?utm_source=openai") \
+        == "https://www.heart.org/en/health-topics/heart-failure"
+    assert clean("https://www.mayoclinic.org/tests-procedures/ekg/faq-20058286?cauid=1&geo=national&mc_id=us") \
+        == "https://www.mayoclinic.org/tests-procedures/ekg/faq-20058286"
+    assert clean(OS_TRIGONUM + "?force_isolation=true%29people") == OS_TRIGONUM
+    # Parameters a page needs, and a PDF's page, are kept.
+    assert clean("https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=abc-123") \
+        == "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=abc-123"
+    assert clean("https://www.heart.org/-/media/hf.pdf#page=7") == "https://www.heart.org/-/media/hf.pdf#page=7"
+    # Forums, data downloads and other sites are not sources.
+    assert clean("https://connect.mayoclinic.org/discussion/ankle-instability/") is None
+    assert clean(INSPECTION) is None
+    assert clean("https://evil.example/medlineplus.gov") is None
+    assert clean("javascript:alert(1)") is None
+
+
+def test_chat_search_links_are_cleaned_and_other_links_left_alone(fake_openai):
+    text = (
+        "Healing as expected means steady progress. "
+        "([medlineplus.gov](https://www.medlineplus.gov/ency/patientinstructions/000548.htm?utm_source=openai))\n"
+        f"A CAM boot limits motion. ([es.medicare.gov]({INSPECTION}))\n"
+        "See [this forum](https://connect.mayoclinic.org/discussion/x/) and [my blog](https://blog.example/x)."
+    )
+    fake_openai(lambda _k, _i: _reply(text, _search_call()))
+
+    reply = _complete(web_search=True)
+
+    assert "([medlineplus.gov](https://medlineplus.gov/ency/patientinstructions/000548.htm))" in reply
+    assert "A CAM boot limits motion.\n" in reply and "medicare.gov" not in reply
+    assert "See this forum and [my blog](https://blog.example/x)." in reply  # chat isn't link-filtered
+    assert "utm_source" not in reply
+
+
+def test_tool_links_are_pages_the_search_returned_under_their_own_titles(fake_openai):
+    text = (
+        "## What It Means\n\nA CAM boot is a removable brace. "
+        f"([es.medicare.gov]({INSPECTION}))\n"
+        f"It limits ankle motion. ([my.clevelandclinic.org]({OS_TRIGONUM}?utm_source=openai))\n"
+        "Read more at [Mayo Clinic](https://www.mayoclinic.org/not-returned).\n\n"
+        "## Sources\n\n"
+        "- [MedlinePlus: Ankle fracture aftercare](https://www.medlineplus.gov/ency/patientinstructions/000548.htm)\n"
+        f"- [Cleveland Clinic: How a walking boot limits foot and ankle movement]({OS_TRIGONUM})\n"
+        "- [Mayo Clinic: Walking boots](https://www.mayoclinic.org/walking-boots-invented)\n"
+    )
+    fake = fake_openai(lambda _k, _i: _cited_reply(
+        text,
+        [(OS_TRIGONUM + "?utm_source=openai", "Os Trigonum Syndrome: Symptoms, Causes & Treatment"),
+         (INSPECTION, "Health inspection report")],
+        _search_call("https://medlineplus.gov/ency/patientinstructions/000548.htm", OS_TRIGONUM),
+    ))
+
+    out = asyncio.run(service_module.openai_service.translate_jargon("CAM boot"))["explanation"]
+
+    body, _, sources = out.partition("## Sources")
+    assert "http" not in body and "Read more at Mayo Clinic." in body
+    assert sources.strip().splitlines() == [
+        "- [MedlinePlus: Ankle fracture aftercare](https://medlineplus.gov/ency/patientinstructions/000548.htm)"
+        " (medlineplus.gov)",
+        f"- [Os Trigonum Syndrome: Symptoms, Causes & Treatment]({OS_TRIGONUM}) (clevelandclinic.org)",
+    ]
+    assert fake.calls[0]["include"] == ["web_search_call.action.sources"]
+
+
+def test_inline_citations_fill_a_short_list(fake_openai):
+    fake_openai(lambda _k, _i: _cited_reply(
+        "A1C is a blood test. ([medlineplus.gov](https://medlineplus.gov/a1c.html?utm_source=openai))\n\n"
+        "## Sources\n\n- [CDC: A1C](https://www.cdc.gov/not-returned)\n",
+        [("https://medlineplus.gov/a1c.html?utm_source=openai", "A1C")],
+        _search_call("https://medlineplus.gov/a1c.html"),
+    ))
+
+    out = asyncio.run(service_module.openai_service.translate_jargon("A1C"))["explanation"]
+
+    assert out.endswith("## Sources\n\n- [A1C](https://medlineplus.gov/a1c.html) (medlineplus.gov)")
+    assert "cdc.gov" not in out
+
+
+def test_tool_lists_with_nothing_found_link_a_search_page(fake_openai):
+    fake_openai(lambda _k, _i: _reply(
+        "Explanation.\n\n## Sources\n\n- [MedlinePlus: Made up](https://medlineplus.gov/made-up.html)\n"
+    ))  # no search ran, so nothing can be checked
+
+    jargon = asyncio.run(service_module.openai_service.translate_jargon("CAM boot"))["explanation"]
+    coach = asyncio.run(service_module.openai_service.generate_conversation_coaching(
+        "Follow-up for Pat Example after ankle surgery"))["content"]
+
+    assert "made-up" not in jargon and "made-up" not in coach
+    assert jargon.endswith("- [Search Mayo Clinic for “CAM boot”]"
+                           "(https://www.mayoclinic.org/search/search-results?q=CAM+boot)")
+    # The Coach's situation can name the patient, so it never goes into a link.
+    assert coach.endswith("## Sources\n\n- [MedlinePlus health topics](https://medlineplus.gov/healthtopics.html)")
+    assert "Pat" not in coach.split("## Sources")[1]
 
 
 def test_tools_without_search_cite_only_the_trusted_list(fake_openai, monkeypatch):
