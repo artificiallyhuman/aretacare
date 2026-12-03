@@ -33,8 +33,9 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 
-# Suppress harmless passlib/bcrypt version warning
-# (passlib 1.7.4 + bcrypt 4.x compatibility quirk - auth still works fine)
+# Suppress passlib's harmless bcrypt version warning. passlib 1.7.4 logged
+# "error reading bcrypt version" with bcrypt 4.x; 1.9.5 no longer does, so this
+# only keeps that noise out of the logs if it ever comes back.
 logging.getLogger("passlib.handlers.bcrypt").setLevel(logging.ERROR)
 
 logger = logging.getLogger(__name__)
