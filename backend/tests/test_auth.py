@@ -155,6 +155,25 @@ def test_logout_revokes_the_presented_token(client, alice):
     assert client.post(REFRESH, json={"refresh_token": token}, headers=NATIVE).status_code == 401
 
 
+def test_refresh_tokens_are_stored_only_as_hashes(client, db, alice):
+    # The default since Dec 2026: the legacy column holds the hash, never the raw token,
+    # so read access to the table yields no usable session. Refresh and logout still work.
+    from app.core.auth import find_refresh_token, hash_refresh_token
+    from app.models.refresh_token import RefreshToken
+
+    first = alice.login(client, native=True).json()["refresh_token"]
+    row = find_refresh_token(db, first)
+    assert row.token == row.token_hash == hash_refresh_token(first)
+    assert db.query(RefreshToken).filter(RefreshToken.token == first).count() == 0
+
+    second = client.post(REFRESH, json={"refresh_token": first}, headers=NATIVE).json()["refresh_token"]
+    db.expire_all()
+    assert find_refresh_token(db, second).token == hash_refresh_token(second)
+
+    assert client.post("/api/auth/logout", json={"refresh_token": second}).status_code == 200
+    assert client.post(REFRESH, json={"refresh_token": second}, headers=NATIVE).status_code == 401
+
+
 # --- registration consent records ----------------------------------------------
 
 def _register(client, email, headers=None):

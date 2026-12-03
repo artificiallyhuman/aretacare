@@ -54,6 +54,40 @@ S3_BUCKET_NAME=your-bucket-name
 
 **Not included (intentionally):** s3:DeleteBucket, s3:CreateBucket, s3:PutBucketPolicy
 
+## Bucket Settings
+
+Set these in the S3 console as an AWS admin (the app's IAM user deliberately can't change bucket policy):
+
+- **Block public access**: all four settings on. Leave **Object Ownership** as it is.
+- **Default encryption**: SSE-S3 (AES-256). The app also sets `ServerSideEncryption: AES256` on every upload. **Don't switch to SSE-KMS**: presigned downloads would then need `kms:Decrypt`, which the policy above doesn't grant, so documents, thumbnails and audio would stop opening.
+- **Bucket policy: refuse anything but TLS 1.2+.** The backend (boto3) and the presigned URLs already use HTTPS, so this refuses nothing legitimate. Add these statements to the bucket policy (or to its `Statement` array if it has one):
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "DenyInsecureTransport",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": ["arn:aws:s3:::YOUR-BUCKET-NAME", "arn:aws:s3:::YOUR-BUCKET-NAME/*"],
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+        },
+        {
+            "Sid": "DenyOldTLS",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": ["arn:aws:s3:::YOUR-BUCKET-NAME", "arn:aws:s3:::YOUR-BUCKET-NAME/*"],
+            "Condition": {"NumericLessThan": {"s3:TlsVersion": "1.2"}}
+        }
+    ]
+}
+```
+
+After adding it, upload a document, open it, and play an audio recording. If anything is refused, delete the two statements.
+
 ## Multiple Environments
 
 For dev/staging/prod with separate buckets, list all in the Resource arrays:

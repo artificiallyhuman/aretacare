@@ -20,7 +20,7 @@ Access tokens are HS256 JWTs signed and verified with PyJWT; the accepted algori
 ### Refresh Token Security
 
 - **HttpOnly cookies**: Prevents XSS token theft (`httponly=True`, `secure=True` in production, `samesite="lax"`, `path="/api/auth"`)
-- **Hashed storage**: The database stores a SHA-256 hash of each refresh token (`refresh_tokens.token_hash`) and looks tokens up by that hash. Tokens are 256-bit random values, so an unsalted hash keeps the lookup indexed. `REFRESH_TOKEN_STORE_RAW` controls whether the legacy raw column is still written for rolling-deploy compatibility; set it to `FALSE` once every instance runs a release that reads the hash
+- **Hashed storage**: The database stores a SHA-256 hash of each refresh token (`refresh_tokens.token_hash`) and looks tokens up by that hash. Tokens are 256-bit random values, so an unsalted hash keeps the lookup indexed. Only the hash is stored: the legacy `token` column holds a copy of it, and startup rewrites any raw value left from the rolling deploy of the hashed release (`REFRESH_TOKEN_STORE_RAW`, `FALSE` by default since Dec 3, 2026)
 - **Token rotation**: Each refresh exchanges the presented token for a new one (`claim_refresh_token_for_rotation` in `core/auth.py`). The row is locked with `SELECT FOR UPDATE` and revoked with a conditional `UPDATE`, so two concurrent requests cannot both rotate the same token
 - **Rotation grace**: A token rotated within the last `REFRESH_TOKEN_ROTATION_GRACE_SECONDS` (default 30) may be exchanged again. This covers a client that never received the rotation response and two browser tabs refreshing at the same moment. Revoking all of a user's sessions (password change or reset, sign-out everywhere, email change) ends any grace window still open, so a token rotated moments earlier can't be exchanged afterwards
 - **Reuse detection**: Presenting a rotated token after the grace period is rejected and logged as a `refresh_token_reuse` security event. With `REFRESH_REUSE_REVOKES_ALL=TRUE` it also revokes every session of that user
@@ -62,7 +62,7 @@ Access tokens are HS256 JWTs signed and verified with PyJWT; the accepted algori
 
 | Feature | Implementation |
 |---------|----------------|
-| TOTP Secrets | Fernet encrypted at rest (key derived from SECRET_KEY via PBKDF2) |
+| TOTP Secrets | Fernet encrypted at rest. With `MFA_ENCRYPTION_KEYS` set, under its first key, independent of `SECRET_KEY`: secrets under an older key or the `SECRET_KEY`-derived one (PBKDF2, the default) are still read and are re-encrypted under the first key at startup, so either secret can be rotated without breaking authenticator apps |
 | TOTP Replay Protection | `last_used_counter` prevents code reuse within same time window |
 | Backup Codes | bcrypt hashed, never stored plaintext |
 | Trusted Devices | 30-day duration, SHA-256 hashed tokens, max 10 (FIFO cleanup) |
@@ -239,8 +239,9 @@ All admin actions are logged to the audit log.
 
 | Category | Implementation |
 |----------|----------------|
-| In Transit | TLS/SSL (HTTPS) |
-| At Rest (S3) | AES-256 server-side encryption |
+| In Transit | TLS 1.3 (HTTPS). Hybrid post-quantum key exchange (X25519MLKEM768) is negotiated wherever the client supports it: browsers and iOS 26+ to Cloudflare, Cloudflare to the Render origin, and the backend (OpenSSL 3.5) to OpenAI and S3 (checked Dec 3, 2026). `DB_SSLMODE` makes TLS on the database connection mandatory (`require`) rather than opportunistic (libpq's default) |
+| At Rest (S3) | AES-256 server-side encryption (SSE-S3; SSE-KMS would need `kms:Decrypt` for presigned downloads, which the app's IAM policy doesn't grant) |
+| At Rest (database) | AES-256, managed by Render (databases, replicas and backups) |
 | Passwords | bcrypt hashing |
 | SQL Injection | SQLAlchemy ORM with parameterized queries |
 | XSS Prevention | ReactMarkdown (web), MarkdownUI (iOS) for safe rendering |

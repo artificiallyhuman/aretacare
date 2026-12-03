@@ -3,7 +3,13 @@ MFA (Multi-Factor Authentication) Configuration
 
 This module contains all configuration constants for MFA functionality.
 """
+import base64
+import hashlib
 import os
+from functools import lru_cache
+from typing import Optional
+
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 # ==========================================
 # TOTP Configuration
@@ -105,26 +111,55 @@ MFA_BACKUP_CODES_RATE_LIMIT = "3/hour"
 # Security
 # ==========================================
 
-# Encryption key for TOTP secrets (derived from SECRET_KEY)
-# The actual key derivation happens in mfa_service.py
+# Encryption of TOTP secrets. Keys come from MFA_ENCRYPTION_KEYS (newest first) followed
+# by the key derived from SECRET_KEY, the only key before Dec 2026. Keeping the derived
+# key last means secrets written before MFA_ENCRYPTION_KEYS was set still read, and
+# startup (core/migrations.py) re-encrypts them under the first configured key, after
+# which a SECRET_KEY rotation no longer makes them unreadable.
 
-
-def get_mfa_encryption_key() -> bytes:
-    """
-    Derive an encryption key for TOTP secrets from the application's SECRET_KEY.
-    Uses PBKDF2 with SHA256 to derive a 32-byte key.
-    """
-    from app.core.config import settings
-    import hashlib
-
-    # Use PBKDF2 to derive a key from SECRET_KEY
-    # Salt is fixed but unique to this purpose
+def _legacy_totp_key(secret_key: str) -> bytes:
+    """The key every TOTP secret was encrypted with before MFA_ENCRYPTION_KEYS: PBKDF2 of
+    SECRET_KEY. Salt and iterations must never change, or those secrets become unreadable."""
     salt = b"aretacare_mfa_totp_encryption_v1"
-    key = hashlib.pbkdf2_hmac(
-        'sha256',
-        settings.SECRET_KEY.encode(),
-        salt,
-        iterations=100000,
-        dklen=32
+    return base64.urlsafe_b64encode(
+        hashlib.pbkdf2_hmac("sha256", secret_key.encode(), salt, iterations=100000, dklen=32)
     )
-    return key
+
+
+@lru_cache(maxsize=4)
+def _totp_fernets(secret_key: str, configured_keys: str) -> tuple:
+    # Cached by the settings it is built from, so a changed setting (tests) builds a new
+    # one, and the 100,000-round PBKDF2 runs once per process instead of on every check.
+    keys = [k.strip() for k in configured_keys.split(",") if k.strip()]
+    return tuple(Fernet(k) for k in keys) + (Fernet(_legacy_totp_key(secret_key)),)
+
+
+def _fernets() -> tuple:
+    from app.core.config import settings
+
+    return _totp_fernets(settings.SECRET_KEY, settings.MFA_ENCRYPTION_KEYS)
+
+
+def encrypt_totp_secret(secret: str) -> str:
+    """Encrypt with the newest key."""
+    return _fernets()[0].encrypt(secret.encode()).decode()
+
+
+def decrypt_totp_secret(token: str) -> Optional[str]:
+    """Decrypt with whichever key it is under; None when none of them can read it."""
+    try:
+        return MultiFernet(list(_fernets())).decrypt(token.encode()).decode()
+    except InvalidToken:
+        return None
+
+
+def reencrypt_totp_secret(token: str) -> Optional[str]:
+    """The token re-encrypted under the newest key, or None when it already is under it.
+    Raises InvalidToken when no key can read it."""
+    fernets = _fernets()
+    try:
+        fernets[0].decrypt(token.encode())
+        return None
+    except InvalidToken:
+        pass
+    return MultiFernet(list(fernets)).rotate(token.encode()).decode()

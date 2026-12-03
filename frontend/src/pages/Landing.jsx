@@ -93,7 +93,7 @@ const VALUE_PROPS = [
 const TRUST_CARDS = [
   {
     icon: LockIcon,
-    title: 'Encrypted end to end',
+    title: 'Encrypted in transit and at rest',
     body: 'Your data is encrypted in transit with HTTPS and at rest with AES-256. Documents, images, and audio sit in private AWS storage, reached only through short-lived signed URLs that expire in 15 minutes.',
   },
   {

@@ -25,8 +25,9 @@ class RefreshToken(Base):
     # only the hash stored, read access to this table does not yield usable sessions.
     token_hash = Column(String(64), nullable=True, unique=True, index=True)
 
-    # Legacy column. Holds the raw token while settings.REFRESH_TOKEN_STORE_RAW is True
-    # (rolling-deploy compatibility) and a copy of the hash afterwards.
+    # Legacy column. Holds a copy of the hash (the raw token only if
+    # settings.REFRESH_TOKEN_STORE_RAW is turned back on; it was for the rolling deploy of
+    # the hashed release).
     token = Column(String, nullable=False, unique=True, index=True)
 
     # Token metadata

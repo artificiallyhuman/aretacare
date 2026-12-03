@@ -45,7 +45,7 @@ from app.core.mfa_config import (
     CHALLENGE_EXPIRY_MINUTES, ACTION_TOKEN_EXPIRY_MINUTES,
     RP_ID, RP_NAME, WEBAUTHN_ORIGIN, USER_VERIFICATION, ATTESTATION,
     MAX_PASSKEYS_PER_USER,
-    get_mfa_encryption_key,
+    encrypt_totp_secret, decrypt_totp_secret,
 )
 from app.models.user import User
 from app.models.user_passkey import UserPasskey
@@ -69,19 +69,19 @@ class MFAService:
 
     @staticmethod
     def _encrypt_totp_secret(secret: str) -> str:
-        """Encrypt a TOTP secret for storage."""
-        from cryptography.fernet import Fernet
-        key = base64.urlsafe_b64encode(get_mfa_encryption_key())
-        f = Fernet(key)
-        return f.encrypt(secret.encode()).decode()
+        """Encrypt a TOTP secret for storage (newest key, see core/mfa_config.py)."""
+        return encrypt_totp_secret(secret)
 
     @staticmethod
-    def _decrypt_totp_secret(encrypted_secret: str) -> str:
-        """Decrypt a TOTP secret from storage."""
-        from cryptography.fernet import Fernet
-        key = base64.urlsafe_b64encode(get_mfa_encryption_key())
-        f = Fernet(key)
-        return f.decrypt(encrypted_secret.encode()).decode()
+    def _decrypt_totp_secret(encrypted_secret: str) -> Optional[str]:
+        """Decrypt a TOTP secret from storage. None, logged, when no configured key can
+        read it: callers refuse the code instead of failing the request. (An instance
+        that doesn't have a newly added MFA_ENCRYPTION_KEYS key yet, during the deploy
+        that adds it, is the expected case.)"""
+        secret = decrypt_totp_secret(encrypted_secret)
+        if secret is None:
+            logger.error("TOTP secret could not be decrypted with any configured key")
+        return secret
 
     @staticmethod
     def setup_totp(db: Session, user: User) -> Tuple[str, str]:
@@ -104,14 +104,16 @@ class MFAService:
         if existing and not existing.verified:
             age = datetime.utcnow() - existing.created_at
             if age.total_seconds() < 300:  # 5 minutes
-                # Return existing secret - makes API idempotent
+                # Return existing secret - makes API idempotent. One that can't be read
+                # is replaced below, like an expired one.
                 secret = MFAService._decrypt_totp_secret(existing.secret_encrypted)
-                totp = pyotp.TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL)
-                provisioning_uri = totp.provisioning_uri(
-                    name=user.email,
-                    issuer_name=TOTP_ISSUER
-                )
-                return secret, provisioning_uri
+                if secret is not None:
+                    totp = pyotp.TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL)
+                    provisioning_uri = totp.provisioning_uri(
+                        name=user.email,
+                        issuer_name=TOTP_ISSUER
+                    )
+                    return secret, provisioning_uri
 
         # Generate a new secret
         secret = pyotp.random_base32()
@@ -169,6 +171,8 @@ class MFAService:
 
         # Decrypt secret and verify code
         secret = MFAService._decrypt_totp_secret(totp_record.secret_encrypted)
+        if secret is None:
+            return False
         totp = pyotp.TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL)
 
         if totp.verify(code, valid_window=TOTP_WINDOW):
@@ -198,6 +202,8 @@ class MFAService:
             return False
 
         secret = MFAService._decrypt_totp_secret(totp_record.secret_encrypted)
+        if secret is None:
+            return False
         totp = pyotp.TOTP(secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL)
 
         # Identify which time step the presented code actually belongs to, rather than

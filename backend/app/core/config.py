@@ -1,6 +1,9 @@
 from pydantic_settings import BaseSettings
 from typing import List
 
+# Values libpq accepts for sslmode; empty = libpq's own default.
+_LIBPQ_SSLMODES = ("", "disable", "allow", "prefer", "require", "verify-ca", "verify-full")
+
 
 class Settings(BaseSettings):
     # Database
@@ -11,13 +14,20 @@ class Settings(BaseSettings):
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 8
     DB_POOL_TIMEOUT: int = 10  # Seconds to wait for a free connection before failing the request
+    # libpq sslmode for every database connection. Empty leaves libpq's default, `prefer`:
+    # TLS when the server offers it, plaintext without a word when it doesn't. Set
+    # `require` in production once `pg_stat_ssl` shows the connection already uses TLS
+    # (on a server without TLS, `require` refuses to connect). The local docker database
+    # has no TLS, so leave it empty there.
+    DB_SSLMODE: str = ""
 
-    # Refresh tokens are looked up by SHA-256 hash. While this is True the raw value is
-    # also kept in the legacy `token` column, so instances still running the previous
-    # release can validate tokens issued by this one during a rolling deploy. Set it to
-    # False once every instance runs this release: new rows then store only the hash and
-    # startup replaces the raw values already in the table.
-    REFRESH_TOKEN_STORE_RAW: bool = True
+    # Refresh tokens are looked up by SHA-256 hash. False (the default since Dec 2026, when
+    # every instance had run the hashed release for three weeks): new rows store only the
+    # hash and startup replaces any raw value still in the table, so read access to the
+    # table yields no usable sessions. True also keeps the raw value in the legacy `token`
+    # column; it existed only for the rolling deploy of the hashed release (Nov 2026),
+    # when instances on the release before could still be serving.
+    REFRESH_TOKEN_STORE_RAW: bool = False
     # A token that was just rotated is accepted again for this long. Covers a client
     # that never received the rotation response (lost connection) and two browser tabs
     # refreshing at the same moment; without it both cases end in a forced logout.
@@ -71,6 +81,14 @@ class Settings(BaseSettings):
 
     # Application
     SECRET_KEY: str
+    # Keys for authenticator-app (TOTP) secrets, comma-separated, newest first; each is a
+    # Fernet key (`Fernet.generate_key()`). New secrets are encrypted with the first.
+    # Secrets are also still read with the key derived from SECRET_KEY (all there was
+    # before Dec 2026), and startup re-encrypts those under the first key, after which
+    # SECRET_KEY can be rotated without breaking authenticator apps. Once set, never
+    # remove a key that secrets may still be under: they could no longer be read. To
+    # rotate, put the new key first, deploy (startup re-encrypts), then drop the old one.
+    MFA_ENCRYPTION_KEYS: str = ""
     DEBUG: bool = False
     CORS_ORIGINS: str = "http://localhost:3000"
 
@@ -83,6 +101,32 @@ class Settings(BaseSettings):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._validate_secret_key()
+        self._validate_db_sslmode()
+        self._validate_mfa_encryption_keys()
+
+    def _validate_db_sslmode(self):
+        # Checked here, before main.py's migrations open the first connection.
+        if self.DB_SSLMODE.strip() not in _LIBPQ_SSLMODES:
+            raise ValueError(
+                f"DB_SSLMODE must be empty or one of {', '.join(_LIBPQ_SSLMODES[1:])}."
+            )
+
+    def _validate_mfa_encryption_keys(self):
+        # A malformed key must stop startup rather than leave authenticator secrets
+        # unreadable. The message never includes the value.
+        from cryptography.fernet import Fernet
+        for position, key in enumerate(self.mfa_encryption_keys, start=1):
+            try:
+                Fernet(key)
+            except (ValueError, TypeError):
+                raise ValueError(
+                    f"MFA_ENCRYPTION_KEYS entry {position} is not a valid Fernet key "
+                    "(32 url-safe base64-encoded bytes, from Fernet.generate_key())."
+                ) from None
+
+    @property
+    def mfa_encryption_keys(self) -> List[str]:
+        return [k.strip() for k in self.MFA_ENCRYPTION_KEYS.split(",") if k.strip()]
 
     def _validate_secret_key(self):
         """Validate SECRET_KEY is secure for production use."""

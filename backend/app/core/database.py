@@ -24,6 +24,12 @@ DATABASE_URL = make_url(settings.DATABASE_URL).set(drivername="postgresql+psycop
 # connect_timeout: maximum seconds to wait when establishing a new connection
 # hide_parameters: keep bound parameter values (user content) out of SQL error
 #   messages, which end up in logs and error reports.
+# sslmode: only when DB_SSLMODE is set (see config.py); otherwise libpq's default
+#   (`prefer`), or whatever the URL itself says.
+_connect_args = {"connect_timeout": 10}
+if settings.DB_SSLMODE.strip():
+    _connect_args["sslmode"] = settings.DB_SSLMODE.strip()
+
 engine = create_engine(
     DATABASE_URL,
     pool_size=settings.DB_POOL_SIZE,
@@ -32,7 +38,7 @@ engine = create_engine(
     pool_pre_ping=True,
     pool_timeout=settings.DB_POOL_TIMEOUT,
     hide_parameters=True,
-    connect_args={"connect_timeout": 10},
+    connect_args=_connect_args,
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

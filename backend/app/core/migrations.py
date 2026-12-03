@@ -2521,6 +2521,50 @@ def run_migrations():
             logger.error(f"Failed to backfill refresh token hashes: {e}")
             conn.rollback()
 
+        # Authenticator (TOTP) secrets under an older key (the SECRET_KEY-derived one, or
+        # a key since moved down MFA_ENCRYPTION_KEYS) are re-encrypted under the first.
+        # Every start, only while keys are configured; rows already under it are skipped,
+        # so a later start writes nothing. Each UPDATE matches the value it read, so a
+        # secret replaced meanwhile is left alone. Counts only: never log secrets.
+        if settings.mfa_encryption_keys:
+            from cryptography.fernet import InvalidToken
+            from app.core.mfa_config import reencrypt_totp_secret
+            try:
+                reencrypted = unreadable = 0
+                rows = conn.execute(text(
+                    "SELECT id, secret_encrypted FROM user_totp_secrets"
+                )).fetchall()
+                for row_id, stored in rows:
+                    try:
+                        updated = reencrypt_totp_secret(stored)
+                    except InvalidToken:
+                        unreadable += 1
+                        continue
+                    if updated is None:
+                        continue
+                    reencrypted += conn.execute(
+                        text(
+                            "UPDATE user_totp_secrets SET secret_encrypted = :new "
+                            "WHERE id = :id AND secret_encrypted = :old"
+                        ),
+                        {"new": updated, "id": row_id, "old": stored},
+                    ).rowcount
+                conn.commit()
+                if reencrypted:
+                    logger.info(
+                        f"Re-encrypted {reencrypted} authenticator secret(s) under the first "
+                        "MFA_ENCRYPTION_KEYS key"
+                    )
+                if unreadable:
+                    logger.error(
+                        f"{unreadable} authenticator secret(s) can't be read with any "
+                        "configured key (MFA_ENCRYPTION_KEYS or SECRET_KEY); those users "
+                        "can't sign in with their authenticator app"
+                    )
+            except Exception as e:
+                logger.error(f"Failed to re-encrypt authenticator secrets: {e}")
+                conn.rollback()
+
         # conversations.updated_at used to stamp itself on any ORM update, and filling in a
         # Talk summary card is one, so the web showed those cards as "(edited)". Only user
         # messages can be edited, so a stamp on an assistant message is never a real edit.
