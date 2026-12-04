@@ -47,7 +47,7 @@ Optional settings, all with working defaults (see the comments in `backend/.env.
 | `MFA_ENCRYPTION_KEYS` | empty | Fernet keys for authenticator-app secrets, comma-separated, newest first. Empty = a key derived from `SECRET_KEY`. Once set, keep a copy safe and never remove a key secrets are still under (see CLAUDE.md, Security Invariants) |
 | `REFRESH_TOKEN_STORE_RAW` | `FALSE` | Only refresh-token hashes are stored. `TRUE` also kept the raw token, for the rolling deploy of the hashed release |
 | `REFRESH_TOKEN_ROTATION_GRACE_SECONDS` | 30 | How long a just-rotated refresh token is still accepted |
-| `REFRESH_REUSE_REVOKES_ALL` | `FALSE` | `TRUE` also revokes all of a user's sessions when a rotated refresh token is presented again |
+| `REFRESH_REUSE_REVOKES_ALL` | `TRUE` | When a rotated refresh token is presented again, also revoke all of that user's sessions. `FALSE` only logs it |
 | `ADMIN_REQUIRE_MFA` | `TRUE` | Admin accounts must have MFA enabled to use the admin console. `FALSE` only for local development |
 
 Local development notes:

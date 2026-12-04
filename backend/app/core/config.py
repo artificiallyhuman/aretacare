@@ -33,10 +33,12 @@ class Settings(BaseSettings):
     # refreshing at the same moment; without it both cases end in a forced logout.
     REFRESH_TOKEN_ROTATION_GRACE_SECONDS: int = 30
     # Presenting a rotated token after the grace window is always logged as a
-    # `refresh_token_reuse` security event. When True it also revokes every session of
-    # that user. Leave False until clients that could hold a legitimately stale token
-    # have aged out (refresh tokens live 7 days), then enable.
-    REFRESH_REUSE_REVOKES_ALL: bool = False
+    # `refresh_token_reuse` security event. When True (the default since Dec 4, 2026) it
+    # also revokes every session of that user, the standard response to a token that may
+    # have been stolen. It was off from Nov 11 until the clients that could hold a
+    # legitimately stale token had aged out (refresh tokens live 7 days); production then
+    # logged no such event. Set False to only log it.
+    REFRESH_REUSE_REVOKES_ALL: bool = True
 
     # When True (the default since Dec 2026), an admin account must have MFA enabled to
     # use any admin route. Destructive admin routes require a fresh MFA step-up whenever

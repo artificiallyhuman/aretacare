@@ -412,6 +412,59 @@ def test_signing_out_everywhere_ends_the_rotation_grace(client, alice, monkeypat
     assert client.post(REFRESH, json={"refresh_token": old_token}, headers=NATIVE).status_code == 401
 
 
+def _reuse_a_rotated_token(client, db, account, monkeypatch, revokes_all):
+    """Two signed-in devices; device A rotates its token, then presents the old one again
+    a minute later (past the default 30 s grace). Returns both devices' current tokens."""
+    from app.core.auth import find_refresh_token
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "REFRESH_TOKEN_ROTATION_GRACE_SECONDS", 30)
+    monkeypatch.setattr(settings, "REFRESH_REUSE_REVOKES_ALL", revokes_all)
+    device_a = account.login(client, native=True).json()["refresh_token"]
+    device_b = account.login(client, native=True).json()["refresh_token"]
+    rotated = client.post(REFRESH, json={"refresh_token": device_a}, headers=NATIVE)
+    assert rotated.status_code == 200
+
+    record = find_refresh_token(db, device_a)
+    record.replaced_at = record.replaced_at - timedelta(seconds=60)
+    db.commit()
+
+    assert client.post(REFRESH, json={"refresh_token": device_a}, headers=NATIVE).status_code == 401
+    return rotated.json()["refresh_token"], device_b
+
+
+def _reuse_events(db, account):
+    from app.models.security_log import SecurityLog
+
+    db.rollback()
+    return db.query(SecurityLog).filter(
+        SecurityLog.user_id == account.user_id,
+        SecurityLog.event_type == "refresh_token_reuse",
+    ).count()
+
+
+def test_a_reused_refresh_token_is_logged_and_signs_out_only_that_device_by_default(
+    client, db, alice, monkeypatch
+):
+    """The admin console's count of these events is what REFRESH_REUSE_REVOKES_ALL is
+    decided on, so the event must be recorded even though the request ends in a 401."""
+    device_a_now, device_b = _reuse_a_rotated_token(client, db, alice, monkeypatch, revokes_all=False)
+
+    assert _reuse_events(db, alice) == 1
+    assert client.post(REFRESH, json={"refresh_token": device_b}, headers=NATIVE).status_code == 200
+    assert client.post(REFRESH, json={"refresh_token": device_a_now}, headers=NATIVE).status_code == 200
+
+
+def test_with_revoke_all_a_reused_refresh_token_signs_the_user_out_everywhere(
+    client, db, alice, monkeypatch
+):
+    device_a_now, device_b = _reuse_a_rotated_token(client, db, alice, monkeypatch, revokes_all=True)
+
+    assert _reuse_events(db, alice) == 1
+    assert client.post(REFRESH, json={"refresh_token": device_b}, headers=NATIVE).status_code == 401
+    assert client.post(REFRESH, json={"refresh_token": device_a_now}, headers=NATIVE).status_code == 401
+
+
 # --- Email verification -------------------------------------------------------------
 #
 # The link is often opened before the person sees it: an email security scanner that
