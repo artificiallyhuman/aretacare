@@ -1,58 +1,71 @@
 # AWS IAM Policy for AretaCare
 
-## Required IAM Policy
+## One IAM user per environment
 
-Replace `YOUR-BUCKET-NAME` with your actual S3 bucket name:
+Give every environment (production, staging, each developer's machine) its **own IAM user and access key**, limited to that environment's `S3_KEY_PREFIX` in the bucket (`prod/`, `staging/`, `dev/`). Never share a key across environments: a key that can reach the whole bucket lets a staging server or a laptop read and delete production health data.
+
+The policy below allows exactly what the app does: listing, reading, writing and deleting objects under one prefix. Replace `YOUR-BUCKET-NAME` and `ENV-PREFIX` (e.g. `prod`, with no slash) in all three places:
 
 ```json
 {
     "Version": "2012-10-17",
     "Statement": [
         {
-            "Sid": "AretaCareS3BucketAccess",
+            "Sid": "ListOwnPrefixOnly",
             "Effect": "Allow",
-            "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
-            "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME"
+            "Action": "s3:ListBucket",
+            "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME",
+            "Condition": {"StringLike": {"s3:prefix": ["ENV-PREFIX/*"]}}
         },
         {
-            "Sid": "AretaCareS3ObjectAccess",
+            "Sid": "ObjectsUnderOwnPrefix",
             "Effect": "Allow",
-            "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:PutObjectAcl"],
-            "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME/*"
+            "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+            "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME/ENV-PREFIX/*"
         }
     ]
 }
 ```
 
+`S3_KEY_PREFIX` must then be set (`ENV-PREFIX/`, with the slash) in that environment: every key the app writes starts with it, and its health checks list only under it (`S3Service.check_access`). If an environment has its own bucket instead, drop the `Condition`, and use `arn:aws:s3:::YOUR-BUCKET-NAME/*` as the object resource.
+
 ## Setup Steps
 
-1. **Create IAM User**: IAM Console → Users → Add users → `aretacare-app` → Programmatic access
-2. **Create Policy**: Permissions → Attach policies → Create policy → JSON tab → Paste policy above
-3. **Name Policy**: `AretaCareS3Access`
-4. **Attach & Save**: Attach to user → **Save Access Key ID and Secret Access Key immediately**
+For each environment:
+
+1. **Create the policy**: IAM Console → Policies → Create policy → JSON → paste the policy above, with this environment's prefix. Name it e.g. `AretaCareS3-prod`.
+2. **Create the user**: IAM Console → Users → Create user, e.g. `aretacare-prod`, no console access. Attach only that policy.
+3. **Create the key**: the user → Security credentials → Create access key → "Application running outside AWS". **Save the Access Key ID and Secret Access Key immediately** (the secret is shown once), and put them only in that environment's settings.
 
 ## Environment Variables
 
-Add to `backend/.env`:
+Add to `backend/.env` (or the host's environment settings):
 ```env
 AWS_ACCESS_KEY_ID=AKIA...your-access-key
 AWS_SECRET_ACCESS_KEY=your-secret-access-key
 AWS_REGION=us-east-1
 S3_BUCKET_NAME=your-bucket-name
+S3_KEY_PREFIX=dev/
 ```
 
 ## Permission Reference
 
 | Permission | Purpose |
 |------------|---------|
-| s3:ListBucket | List files in bucket |
-| s3:GetBucketLocation | Get bucket region |
-| s3:PutObject | Upload files |
-| s3:GetObject | Download files, presigned URLs |
-| s3:DeleteObject | Delete files |
-| s3:PutObjectAcl | Set file permissions |
+| s3:ListBucket (under the prefix only) | Health checks; the admin console's orphaned-file scan |
+| s3:GetObject | Downloads, presigned URLs, transcription jobs reading an upload |
+| s3:PutObject | Uploads, including large uploads sent in parts |
+| s3:DeleteObject | Deleting files, one at a time or in batches |
+| s3:AbortMultipartUpload | Cancelling a large upload that failed partway, so its parts don't linger |
 
-**Not included (intentionally):** s3:DeleteBucket, s3:CreateBucket, s3:PutBucketPolicy
+**Not included (intentionally):** listing outside the prefix, s3:PutObjectAcl (the app sets no ACLs), s3:DeleteBucket, s3:CreateBucket, s3:PutBucketPolicy
+
+## Rotating a Key
+
+1. Create a second access key on the same user (IAM allows two), put it in the environment's settings, and redeploy.
+2. Check that uploads, downloads and the admin console's System Health (S3) still work.
+3. Wait at least 6 hours: presigned links signed with the old key (thumbnails last 6 hours) stop working when it is deactivated.
+4. Deactivate the old key, watch for `AccessDenied` errors for a day, then delete it.
 
 ## Bucket Settings
 
@@ -88,37 +101,28 @@ Set these in the S3 console as an AWS admin (the app's IAM user deliberately can
 
 After adding it, upload a document, open it, and play an audio recording. If anything is refused, delete the two statements.
 
-## Multiple Environments
-
-For dev/staging/prod with separate buckets, list all in the Resource arrays:
-```json
-"Resource": [
-    "arn:aws:s3:::aretacare-dev",
-    "arn:aws:s3:::aretacare-staging",
-    "arn:aws:s3:::aretacare-prod"
-]
-```
-
 ## Quick Test (AWS CLI)
 
+With the environment's own credentials (`aws configure --profile aretacare-dev`):
+
 ```bash
-aws configure  # Enter credentials
-aws s3 ls s3://YOUR-BUCKET-NAME
-aws s3 cp test.txt s3://YOUR-BUCKET-NAME/test.txt
-aws s3 rm s3://YOUR-BUCKET-NAME/test.txt
+aws s3 ls s3://YOUR-BUCKET-NAME/dev/ --profile aretacare-dev            # works
+aws s3 cp test.txt s3://YOUR-BUCKET-NAME/dev/test.txt --profile aretacare-dev
+aws s3 rm s3://YOUR-BUCKET-NAME/dev/test.txt --profile aretacare-dev
+aws s3 ls s3://YOUR-BUCKET-NAME/prod/ --profile aretacare-dev           # must fail: AccessDenied
 ```
 
 ## Troubleshooting
 
 | Error | Solution |
 |-------|----------|
-| Access Denied | Check bucket name in policy matches actual bucket |
+| Access Denied | Check the bucket name and prefix in the policy match `S3_BUCKET_NAME` and `S3_KEY_PREFIX` |
 | Bucket Not Found | Verify bucket exists and region is correct |
 | Invalid Access Key | Verify credentials copied correctly (no spaces) |
 
 ## Security Best Practices
 
-- Specify exact bucket names, never use `*`
-- Use separate credentials per environment
-- Rotate credentials regularly
+- Specify exact bucket names and prefixes, never use `*`
+- One IAM user and key per environment, limited to its prefix
+- Rotate credentials regularly (see Rotating a Key)
 - Use IAM Roles when deploying to AWS (EC2/ECS/Lambda)

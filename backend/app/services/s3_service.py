@@ -77,6 +77,18 @@ class S3Service:
             return f"{self.key_prefix}{path}"
         return path
 
+    def check_access(self) -> None:
+        """Raise if this environment's part of the bucket can't be reached (health checks).
+
+        Lists at most one key under S3_KEY_PREFIX instead of calling HeadBucket: HeadBucket
+        needs s3:ListBucket on the whole bucket, and each environment's IAM user may list
+        only under its own prefix (docs/AWS_IAM_POLICY.md), so it can't see another
+        environment's object names.
+        """
+        self._get_sync_client().list_objects_v2(
+            Bucket=self.bucket_name, Prefix=self.key_prefix, MaxKeys=1
+        )
+
     # Content types that are safe to display inline (no XSS risk)
     INLINE_SAFE_CONTENT_TYPES = {
         'image/jpeg',

@@ -69,11 +69,10 @@ async def detailed_health_check(
         checks["database"] = {"status": "unhealthy", "error": type(e).__name__}
         overall_healthy = False
 
-    # Check S3 connectivity (list bucket to verify credentials and access)
+    # Check S3 connectivity and credentials (one key listed under this environment's prefix)
     try:
         start = time.time()
-        # Use head_bucket to verify connectivity without listing objects
-        s3_service._get_sync_client().head_bucket(Bucket=s3_service.bucket_name)
+        s3_service.check_access()
         latency = round((time.time() - start) * 1000, 2)
         checks["s3"] = {"status": "healthy", "latency_ms": latency}
     except Exception as e:

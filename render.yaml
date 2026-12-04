@@ -34,10 +34,12 @@ services:
       targetMemoryPercent: 80
       targetCPUPercent: 70
     healthCheckPath: /api/health
-    # Reachable only at its custom domain (api.aretacare.com, behind Cloudflare), so every
-    # request passes the zone's rules. Requests to the onrender.com address get a 404 and
-    # never reach the service. Needs a custom domain.
-    renderSubdomainPolicy: disabled
+    # The onrender.com address is disabled in the dashboard (Settings → Custom Domains →
+    # Render Subdomain), so the service is reachable only at api.aretacare.com, behind
+    # Cloudflare. Deliberately not set here: Blueprint sync refuses
+    # `renderSubdomainPolicy: disabled` unless this file also lists the service's custom
+    # domains ("cannot disable subdomain when no custom domain is attached"). With the
+    # field left out, a sync keeps the dashboard's setting.
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -142,8 +144,8 @@ services:
     autoDeployTrigger: checksPass
     staticPublishPath: ./frontend/dist
     # Served only at its custom domains, behind Cloudflare, whose Transform Rules add the
-    # CSP and other security headers. Requests to the onrender.com address get a 404.
-    renderSubdomainPolicy: disabled
+    # CSP and other security headers: the onrender.com address is disabled in the
+    # dashboard, not here (see the backend's note above).
     routes:
       # Serve the prerendered HTML for each public route. These must come
       # before the wildcard fallback so they win the match. Without them,
