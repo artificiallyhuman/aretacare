@@ -11,7 +11,7 @@ class SecurityLog(Base):
     __tablename__ = "security_logs"
 
     id = Column(Integer, primary_key=True, index=True)
-    event_type = Column(String(50), nullable=False, index=True)  # failed_login, invalid_token, unauthorized_access
+    event_type = Column(String(50), nullable=False, index=True)  # e.g. failed_login, mfa_login_failed, refresh_token_reuse
     email = Column(String(255), nullable=True, index=True)  # Email if available
     user_id = Column(String(36), nullable=True, index=True)  # User ID if available
     ip_address = Column(String(45), nullable=True)  # IPv4 or IPv6

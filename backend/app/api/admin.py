@@ -4,6 +4,7 @@ Admin API endpoints for platform management.
 All endpoints require admin authentication via the ADMIN_EMAILS environment variable.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Request
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DBSession
 from datetime import datetime, date, timedelta
@@ -946,7 +947,7 @@ async def get_system_health(
 async def get_security_logs(
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(50, ge=1, le=200, description="Results per page"),
-    event_type: Optional[str] = Query(None, description="Filter by event type: failed_login, invalid_token, unauthorized_access"),
+    event_type: Optional[str] = Query(None, description="Filter by event type (any type the server logs; see event_type_counts)"),
     email: Optional[str] = Query(None, description="Filter by email"),
     exclude_invalid_tokens: bool = Query(True, description="Exclude invalid_token events (they're common and expected)"),
     admin_user: User = Depends(get_admin_user),
@@ -972,11 +973,20 @@ async def get_security_logs(
     offset = (page - 1) * page_size
     logs = query.order_by(SecurityLog.created_at.desc()).offset(offset).limit(page_size).all()
 
+    # Every event type in the log with its row count, so the console can filter on any
+    # of them (a fixed list in the page fell behind: it offered 5 of the 21 types logged).
+    event_type_counts = dict(
+        db.query(SecurityLog.event_type, func.count(SecurityLog.id))
+        .group_by(SecurityLog.event_type)
+        .all()
+    )
+
     return SecurityLogResponse(
         logs=[SecurityLogEntry.model_validate(log) for log in logs],
         total=total,
         page=page,
-        page_size=page_size
+        page_size=page_size,
+        event_type_counts=event_type_counts,
     )
 
 

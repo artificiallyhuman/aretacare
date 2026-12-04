@@ -1,10 +1,14 @@
 # Gitleaks configuration.
 #
 # Runs in CI via .github/workflows/gitleaks.yml, and locally with:
-#   docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:latest \
+#   docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
 #     git /repo --log-opts="--all" --redact --verbose --config /repo/.gitleaks.toml
 # (--log-opts="--all" covers every local and remote-tracking branch; without it only the
 # current branch's history is scanned.)
+#
+# Keep that version equal to GITLEAKS_VERSION in the workflow. The [[allowlists]] tables
+# below need a recent gitleaks: 8.24.3, the action's default, ignores them and reports
+# every placeholder they cover.
 #
 # This complements — it does not replace — GitHub's built-in Push Protection. Push Protection
 # blocks recognised provider secrets *before* they reach the remote; Gitleaks scans a much

@@ -58,6 +58,14 @@ jobs:
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The gitleaks binary the action installs. Pinned, and it must match the local
+          # command in .gitleaks.toml: the action's own default (8.24.3) ignores that file's
+          # [[allowlists]] tables, so the first full-history run reported the six
+          # documented placeholders as leaks. Push runs passed only because they scan just
+          # the pushed commits. 8.30.1 reads them (871 commits, no leaks, Dec 4, 2026).
+          # Dependabot doesn't update this value: bump it by hand, together with the
+          # image tag in .gitleaks.toml, after a full-history scan with the new version.
+          GITLEAKS_VERSION: "8.30.1"
           # No GITLEAKS_LICENSE: that is required only for repositories owned by an
           # organization account. This repo is owned by a personal account, so the action
           # runs without a key.

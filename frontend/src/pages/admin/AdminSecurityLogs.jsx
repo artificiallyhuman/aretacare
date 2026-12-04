@@ -5,13 +5,50 @@ import { adminAPI } from '../../services/api';
 import { formatLocalDateTime } from '../../utils/dateUtils';
 import { apiErrorMessage } from '../../utils/requestUtils';
 
+// Names for the event types the server logs. The Event type list itself comes from the
+// server (event_type_counts), so a type added there shows up here even before it has a name.
 const eventTypeLabels = {
   failed_login: { label: 'Failed Login', color: 'red' },
+  account_lockout: { label: 'Account Lockout', color: 'red' },
+  mfa_login_failed: { label: 'MFA Login Failed', color: 'red' },
+  mfa_excessive_failures: { label: 'MFA Excessive Failures', color: 'red' },
   invalid_token: { label: 'Invalid Token', color: 'orange' },
+  mfa_login_invalid_token: { label: 'MFA Login Invalid Token', color: 'orange' },
+  mfa_action_verification_failed: { label: 'MFA Step-Up Failed', color: 'orange' },
+  mfa_disable_failed: { label: 'MFA Disable Failed', color: 'orange' },
   unauthorized_access: { label: 'Unauthorized Access', color: 'purple' },
+  refresh_token_reuse: { label: 'Refresh Token Reuse', color: 'purple' },
   blocked_file_upload: { label: 'Blocked File Upload', color: 'yellow' },
+  upload_abuse_blocked: { label: 'Upload Abuse Blocked', color: 'yellow' },
+  waitlist_join_without_captcha: { label: 'Waitlist Join Without Captcha', color: 'yellow' },
   upload_failure: { label: 'Upload Failure', color: 'pink' },
+  email_changed: { label: 'Email Changed', color: 'blue' },
+  password_reset_requested: { label: 'Password Reset Requested', color: 'blue' },
+  mfa_factor_removed: { label: 'MFA Factor Removed', color: 'blue' },
+  mfa_totp_setup_failed: { label: 'Authenticator Setup Failed', color: 'gray' },
+  mfa_passkey_registration_failed: { label: 'Passkey Registration Failed', color: 'gray' },
+  registration_duplicate_email: { label: 'Duplicate Registration', color: 'gray' },
+  device_token_reassigned: { label: 'Device Token Reassigned', color: 'gray' },
 };
+
+// Whole class names, so Tailwind's scan of the source generates them (an interpolated
+// `bg-${color}-100` never appears in full, and Tailwind leaves it out of the build).
+const badgeClasses = {
+  red: 'bg-red-100 dark:bg-red-900/50 text-red-800 dark:text-red-300',
+  orange: 'bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300',
+  purple: 'bg-purple-100 dark:bg-purple-900/50 text-purple-800 dark:text-purple-300',
+  yellow: 'bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-300',
+  pink: 'bg-pink-100 dark:bg-pink-900/50 text-pink-800 dark:text-pink-300',
+  blue: 'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300',
+  gray: 'bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300',
+};
+
+// "some_event_type" -> "Some Event Type", for a type with no entry above.
+const readableEventType = (type) =>
+  type.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+
+const eventConfigFor = (type) =>
+  eventTypeLabels[type] || { label: readableEventType(type), color: 'gray' };
 
 export default function AdminSecurityLogs() {
   const [logs, setLogs] = useState([]);
@@ -23,6 +60,7 @@ export default function AdminSecurityLogs() {
   const [eventTypeFilter, setEventTypeFilter] = useState('');
   const [emailFilter, setEmailFilter] = useState('');
   const [includeInvalidTokens, setIncludeInvalidTokens] = useState(false);
+  const [eventTypeCounts, setEventTypeCounts] = useState({});
   const limit = 50;
 
   useEffect(() => {
@@ -43,6 +81,7 @@ export default function AdminSecurityLogs() {
       const response = await adminAPI.getSecurityLogs(params);
       setLogs(response.data.logs);
       setTotal(response.data.total);
+      setEventTypeCounts(response.data.event_type_counts || {});
     } catch (err) {
       setError(apiErrorMessage(err, 'Failed to load security logs'));
     } finally {
@@ -57,6 +96,13 @@ export default function AdminSecurityLogs() {
   };
 
   const totalPages = Math.ceil(total / limit);
+
+  // Every type the log holds, plus the selected one (so it stays selectable at 0).
+  const eventTypeOptions = Object.keys(eventTypeCounts);
+  if (eventTypeFilter && !eventTypeOptions.includes(eventTypeFilter)) {
+    eventTypeOptions.push(eventTypeFilter);
+  }
+  eventTypeOptions.sort((a, b) => eventConfigFor(a).label.localeCompare(eventConfigFor(b).label));
 
   return (
     <AdminLayout>
@@ -77,7 +123,8 @@ export default function AdminSecurityLogs() {
             <div className="text-sm text-blue-800 dark:text-blue-200">
               <p className="font-medium">Security Monitoring</p>
               <p className="mt-1 text-blue-700 dark:text-blue-300">
-                This log tracks failed login attempts, invalid authentication tokens, unauthorized access attempts, blocked file uploads, and upload failures.
+                This log tracks failed sign-ins and MFA checks, account lockouts, invalid and reused tokens, unauthorized access attempts,
+                account changes (email, password reset, MFA factors), and blocked or failed uploads.
                 Use this to identify potential security threats, suspicious activity, and abuse patterns.
               </p>
             </div>
@@ -94,11 +141,11 @@ export default function AdminSecurityLogs() {
               className="px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
             >
               <option value="">All Events</option>
-              <option value="failed_login">Failed Login</option>
-              <option value="invalid_token">Invalid Token</option>
-              <option value="unauthorized_access">Unauthorized Access</option>
-              <option value="blocked_file_upload">Blocked File Upload</option>
-              <option value="upload_failure">Upload Failure</option>
+              {eventTypeOptions.map((type) => (
+                <option key={type} value={type}>
+                  {eventConfigFor(type).label} ({eventTypeCounts[type] || 0})
+                </option>
+              ))}
             </select>
 
             <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400 cursor-pointer">
@@ -168,14 +215,14 @@ export default function AdminSecurityLogs() {
                   </thead>
                   <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                     {logs.map((log) => {
-                      const eventConfig = eventTypeLabels[log.event_type] || { label: log.event_type, color: 'gray' };
+                      const eventConfig = eventConfigFor(log.event_type);
                       return (
                         <tr key={log.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
                           <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
                             {formatLocalDateTime(log.created_at)}
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`inline-flex px-2 py-1 text-xs font-medium rounded-full bg-${eventConfig.color}-100 dark:bg-${eventConfig.color}-900/50 text-${eventConfig.color}-800 dark:text-${eventConfig.color}-300`}>
+                            <span className={`inline-flex px-2 py-1 text-xs font-medium rounded-full ${badgeClasses[eventConfig.color] || badgeClasses.gray}`}>
                               {eventConfig.label}
                             </span>
                           </td>

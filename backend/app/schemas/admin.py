@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import datetime, date
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Dict
 
 from app.core.email_address import NormalizedEmail
 
@@ -263,6 +263,9 @@ class SecurityLogResponse(BaseModel):
     total: int
     page: int
     page_size: int
+    # Rows per event type in the whole log (filters ignored), for the console's
+    # Event type list: it shows every type the server has logged, with its count.
+    event_type_counts: Dict[str, int] = Field(default_factory=dict)
 
 
 # ==========================================
