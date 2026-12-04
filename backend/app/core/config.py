@@ -38,10 +38,10 @@ class Settings(BaseSettings):
     # have aged out (refresh tokens live 7 days), then enable.
     REFRESH_REUSE_REVOKES_ALL: bool = False
 
-    # When True, an admin account must have MFA enabled to use any admin route.
-    # Destructive admin routes require a fresh MFA step-up whenever the admin has MFA,
-    # regardless of this flag.
-    ADMIN_REQUIRE_MFA: bool = False
+    # When True (the default since Dec 2026), an admin account must have MFA enabled to
+    # use any admin route. Destructive admin routes require a fresh MFA step-up whenever
+    # the admin has MFA, regardless of this flag. Set FALSE only for local development.
+    ADMIN_REQUIRE_MFA: bool = True
 
     # Adding an MFA factor and turning MFA off need a fresh MFA step-up when MFA is on.
     # iOS builds before 2.0.0 cannot answer that demand, so while this is TRUE they are let

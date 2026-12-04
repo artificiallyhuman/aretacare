@@ -48,7 +48,7 @@ Optional settings, all with working defaults (see the comments in `backend/.env.
 | `REFRESH_TOKEN_STORE_RAW` | `FALSE` | Only refresh-token hashes are stored. `TRUE` also kept the raw token, for the rolling deploy of the hashed release |
 | `REFRESH_TOKEN_ROTATION_GRACE_SECONDS` | 30 | How long a just-rotated refresh token is still accepted |
 | `REFRESH_REUSE_REVOKES_ALL` | `FALSE` | `TRUE` also revokes all of a user's sessions when a rotated refresh token is presented again |
-| `ADMIN_REQUIRE_MFA` | `FALSE` | `TRUE` requires admin accounts to have MFA enabled |
+| `ADMIN_REQUIRE_MFA` | `TRUE` | Admin accounts must have MFA enabled to use the admin console. `FALSE` only for local development |
 
 Local development notes:
 

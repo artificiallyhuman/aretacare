@@ -1,6 +1,6 @@
 # AretaCare API Reference
 
-Base URL: `http://localhost:8000/api` (dev) or `https://your-backend.onrender.com/api` (prod)
+Base URL: `http://localhost:8000/api` (dev) or `https://api.yourdomain.com/api` (prod)
 
 Interactive docs: `/docs` (Swagger) or `/redoc` (ReDoc)
 

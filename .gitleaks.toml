@@ -1,16 +1,24 @@
 # Gitleaks configuration.
 #
 # Runs in CI via .github/workflows/gitleaks.yml, and locally with:
-#   docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
-#     git /repo --verbose --config /repo/.gitleaks.toml
+#   docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:latest \
+#     git /repo --log-opts="--all" --redact --verbose --config /repo/.gitleaks.toml
+# (--log-opts="--all" covers every local and remote-tracking branch; without it only the
+# current branch's history is scanned.)
 #
 # This complements — it does not replace — GitHub's built-in Push Protection. Push Protection
 # blocks recognised provider secrets *before* they reach the remote; Gitleaks scans a much
 # broader pattern set (~150 rules plus entropy) *after* the push, and covers git history.
 #
-# A baseline scan of all 729 commits found zero real secrets. The five findings were all
-# documentation placeholders, allowlisted individually below rather than by muting whole
-# files, so a genuine secret added to those same files is still caught.
+# Placeholders are allowlisted by value, never by muting whole files, so a genuine secret
+# added to a file that also holds a placeholder is still caught. That includes the example
+# and template files (.env.example, Secrets.xcconfig.template): they are where a real key is
+# most likely to be pasted by mistake, and their placeholders trip no rule. Only
+# package-lock.json is skipped by path (below).
+#
+# Baseline (Dec 3, 2026): 869 commits across every branch, scanned with the default rules
+# and no allowlists, gave six findings and no real secret: documentation placeholders and
+# one variable name, all covered by the value allowlists below.
 
 [extend]
 useDefault = true
@@ -28,13 +36,6 @@ regexes = [
 description = "A Python attribute reference to a stored S3 object key (`source_key = recording.s3_key` in backend/app/api/audio_recording.py), not a value. generic-api-key fires because the variable name ends in `key` and the 16-char dotted identifier clears the rule's 3.5 entropy threshold."
 regexTarget = "secret"
 regexes = ['''^[a-z_]+\.s3_key$''']
-
-[[allowlists]]
-description = "Example and template config files ship deliberately empty placeholders; that is their purpose."
-paths = [
-  '''(^|/)\.env\.example$''',
-  '''(^|/)Secrets\.xcconfig\.template$''',
-]
 
 [[allowlists]]
 description = "npm lockfile integrity fields are content digests of published packages, not credentials."

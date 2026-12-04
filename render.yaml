@@ -34,6 +34,10 @@ services:
       targetMemoryPercent: 80
       targetCPUPercent: 70
     healthCheckPath: /api/health
+    # Reachable only at its custom domain (api.aretacare.com, behind Cloudflare), so every
+    # request passes the zone's rules. Requests to the onrender.com address get a 404 and
+    # never reach the service. Needs a custom domain.
+    renderSubdomainPolicy: disabled
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -137,6 +141,9 @@ services:
     # Deploy only after the commit's CI checks pass (.github/workflows/ci.yml).
     autoDeployTrigger: checksPass
     staticPublishPath: ./frontend/dist
+    # Served only at its custom domains, behind Cloudflare, whose Transform Rules add the
+    # CSP and other security headers. Requests to the onrender.com address get a 404.
+    renderSubdomainPolicy: disabled
     routes:
       # Serve the prerendered HTML for each public route. These must come
       # before the wildcard fallback so they win the match. Without them,
@@ -179,7 +186,7 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_API_URL
-        sync: false  # Your backend URL, e.g., https://your-backend.onrender.com/api
+        sync: false  # The API's public URL, e.g., https://api.yourdomain.com/api (same parent domain as the site, for cookies)
       - key: VITE_HCAPTCHA_SITE_KEY
         sync: false  # Optional: Get from https://www.hcaptcha.com/
       - key: VITE_SENTRY_DSN

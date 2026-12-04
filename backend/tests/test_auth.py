@@ -47,6 +47,31 @@ def test_admin_routes_refuse_non_admin(client, alice):
     assert client.get("/api/health/detailed", headers=headers).status_code == 403
 
 
+def test_admin_access_requires_mfa_by_default(client, db, make_account, monkeypatch):
+    """ADMIN_REQUIRE_MFA is on unless a deployment turns it off: an admin without MFA is
+    refused every admin route, and the same admin is let in once MFA is on."""
+    from app.core.auth import create_user_access_token
+    from app.core.config import Settings, settings
+
+    assert Settings.model_fields["ADMIN_REQUIRE_MFA"].default is True
+
+    account = make_account("admin")
+    monkeypatch.setattr(settings, "ADMIN_EMAILS", account.email)
+    monkeypatch.setattr(settings, "ADMIN_REQUIRE_MFA", True)
+    user = db.get(User, account.user_id)
+
+    # A token minted directly: signing in with MFA on would stop at the second factor,
+    # and the route check is what's under test.
+    headers = {"Authorization": f"Bearer {create_user_access_token(user)}"}
+    refused = client.get("/api/admin/notices", headers=headers)
+    assert refused.status_code == 403
+    assert "multi-factor" in refused.json()["detail"]
+
+    user.mfa_enabled = True
+    db.commit()
+    assert client.get("/api/admin/notices", headers=headers).status_code == 200
+
+
 # --- Refresh tokens -----------------------------------------------------------------
 #
 # Browsers hold the refresh token in an HttpOnly cookie and must never be handed it in

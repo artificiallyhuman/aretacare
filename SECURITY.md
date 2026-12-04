@@ -186,7 +186,7 @@ AretaCare implements comprehensive security measures:
 
 ### Access Control
 - **Care Session Authorization**: Owner and collaborator access validation
-- **Admin Role Verification**: Email-based admin list; the address must be verified. Destructive admin actions (resetting a user's password or MFA, deleting users or care sessions, transferring ownership, bulk email) require a fresh MFA verification when the admin has MFA enabled, and deployments can require MFA for all admin access
+- **Admin Role Verification**: Email-based admin list; the address must be verified. Destructive admin actions (resetting a user's password or MFA, deleting users or care sessions, transferring ownership, bulk email) require a fresh MFA verification, and an admin account must have MFA enabled to use the admin console at all
 - **Presigned URLs**: 15-minute default expiration for S3 file access
 
 ### Logging & Monitoring

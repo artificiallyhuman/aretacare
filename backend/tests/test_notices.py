@@ -14,6 +14,9 @@ def admin(make_account, monkeypatch):
 
     account = make_account("admin")
     monkeypatch.setattr(settings, "ADMIN_EMAILS", account.email)
+    # These tests are about the admin routes, not admin MFA (see
+    # test_admin_access_requires_mfa_by_default); an MFA admin would also need a step-up.
+    monkeypatch.setattr(settings, "ADMIN_REQUIRE_MFA", False)
     return account
 
 

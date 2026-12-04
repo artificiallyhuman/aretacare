@@ -9,14 +9,30 @@
 # requests, and day-to-day commits here go directly to main (the only PRs are Dependabot's).
 # The push trigger below is what actually provides coverage for this workflow.
 #
+# Triggers:
+#   push              every branch, not just main: the repository is public, so a secret
+#                     pushed to feature/iOS is exposed before it is ever merged. Scans the
+#                     pushed commits. (Tag pushes add no commits and don't trigger it.)
+#   pull_request      the PR's commits (Dependabot, and feature/iOS while its PR is open).
+#   schedule          weekly, and
+#   workflow_dispatch on demand: the action passes no --log-opts for these two, so gitleaks
+#                     scans the full history of every branch the checkout fetched (all of
+#                     them, with fetch-depth: 0), which also re-checks old commits against
+#                     newer rules.
+# A scheduled run's check lands on main's head commit, which is already deployed, so it
+# never holds up a Render deploy.
+#
 # Allowlists live in .gitleaks.toml at the repo root, which this action picks up automatically.
 name: Secret Scanning
 
 on:
   push:
     branches:
-      - main
+      - "**"
   pull_request:
+  schedule:
+    - cron: "0 8 * * 1"  # Mondays 08:00 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read

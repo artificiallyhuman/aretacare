@@ -221,7 +221,7 @@ Unauthorized access attempts are logged.
 
 Email must be in `ADMIN_EMAILS` env var and the account's email must be verified. Frontend always verifies with server (no client-side caching).
 
-**Step-up for destructive actions.** When the admin has MFA enabled, these routes require a fresh `X-MFA-Action-Token` (same flow as Sensitive Action Protection): reset a user's password, reset a user's MFA, delete a user, revoke a user's tokens, transfer or delete a care session, delete orphaned S3 files, send inactive-account emails, and create, resume or retry an email campaign. Setting `ADMIN_REQUIRE_MFA=TRUE` makes MFA mandatory for all admin access. The web client handles `MFA_REQUIRED` globally: it opens the verification dialog and replays the request with the token.
+**Step-up for destructive actions.** When the admin has MFA enabled, these routes require a fresh `X-MFA-Action-Token` (same flow as Sensitive Action Protection): reset a user's password, reset a user's MFA, delete a user, revoke a user's tokens, transfer or delete a care session, delete orphaned S3 files, send inactive-account emails, and create, resume or retry an email campaign. MFA is also mandatory for all admin access (`ADMIN_REQUIRE_MFA`, on by default): an admin account without MFA gets a 403 from every admin route until MFA is enabled. The web client handles `MFA_REQUIRED` globally: it opens the verification dialog and replays the request with the token.
 
 **User Management Capabilities:**
 - Search users by email

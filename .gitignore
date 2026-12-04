@@ -53,8 +53,26 @@ env/
 *.key
 *.p12
 *.pfx
+*.mobileprovision
 secrets/
 .secrets/
+.netrc
+.pgpass
+credentials.json
+service-account*.json
+
+# =========================
+# Database exports / backups
+# =========================
+# A copy of the production database holds health data; it must never be committed.
+*.dump
+*.sql
+*.sql.gz
+*.bak
+*.backup
+# Local secret-scan reports (gitleaks/trufflehog with --report-path) can quote what they found.
+gitleaks-report*
+trufflehog-report*
 
 # =========================
 # Internal Documentation
