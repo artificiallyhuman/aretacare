@@ -5,6 +5,7 @@ import { useSessionContext } from '../contexts/SessionContext';
 import { conversationAPI, documentAPI, dailyPlanAPI } from '../services/api';
 import { formatLocalDate } from '../utils/dateUtils';
 import { isAbortError, apiErrorMessage } from '../utils/requestUtils';
+import { syncWithLatestPage } from '../utils/conversationSync';
 import MessageBubble from '../components/MessageBubble';
 import MessageInput from '../components/MessageInput';
 import DailyPlanPanel from '../components/DailyPlan/DailyPlanPanel';
@@ -13,7 +14,7 @@ import SEO from '../components/SEO';
 import { getColorClasses } from '../constants/sessionColors';
 
 const MESSAGE_PAGE_SIZE = 25;
-// Messages fetched per collaborator poll
+// Messages fetched per poll
 const POLL_PAGE_SIZE = 10;
 // Upper bound on messages held in memory. Mirrors the iOS sliding window so a
 // long-running conversation can't grow the DOM (and heap) without limit.
@@ -357,8 +358,8 @@ const Conversation = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSessionId]);
 
-  // Poll for new messages from collaborators, and for a reply whose request was cut off
-  // (every 10 seconds)
+  // Every 10 seconds, pick up what changed elsewhere (a collaborator, or the same person's
+  // phone): messages sent, edited or reset away, and a reply whose request was cut off
   const latestMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
     if (activeSessionId && messages.length > 0) {
@@ -375,7 +376,7 @@ const Conversation = () => {
     // just the count: a saved message replaces its temporary copy one for one, and a poll
     // still comparing with the temporary ID never finds anything newer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, messages.length, latestMessageId, isAITyping]);
+  }, [activeSessionId, messages.length, latestMessageId, isAITyping, loading]);
 
   const loadConversationHistory = async (sessionId = activeSessionId) => {
     if (!sessionId) return;
@@ -477,59 +478,39 @@ const Conversation = () => {
   };
 
   const checkForNewMessages = async () => {
-    if (!activeSessionId || messages.length === 0 || isAITyping) return;
+    if (!activeSessionId || messages.length === 0 || isAITyping || loading) return;
 
     const sessionId = activeSessionId;
+    const latestIdBefore = messages[messages.length - 1]?.id;
     try {
-      // Get the latest 10 messages to check for new ones
       const response = await conversationAPI.getHistory(sessionId, POLL_PAGE_SIZE, 0);
       if (sessionId !== activeSessionIdRef.current) return;
       const latestMessages = response.data.messages || [];
+      const hasMore = response.data.has_more || false;
 
-      if (latestMessages.length === 0) return;
-
-      // Never append onto a transcript that belongs to a different care session.
+      // Never mix in a transcript that belongs to a different care session.
       if (messages.some(msg => msg.session_id && msg.session_id !== sessionId)) return;
 
-      // A Talk call's card is posted while its recording is still saving, then filled in
-      // place (or deleted, if the save fails). Appending alone left it reading "Saving…"
-      // until a reload. Same rule as iOS: refresh a saving card from the page, and drop
-      // one that is within the page's range but no longer in it.
-      const isSavingTalkCard = msg =>
-        msg.message_metadata?.kind === 'talk_summary' && msg.message_metadata?.status === 'saving';
-      if (messages.some(isSavingTalkCard)) {
-        const pageById = new Map(latestMessages.map(msg => [msg.id, msg]));
-        const oldestInPage = Math.min(...latestMessages.map(msg => msg.id));
-        setMessages(prevMessages => prevMessages.flatMap(msg => {
-          if (!isSavingTalkCard(msg)) return [msg];
-          const fresh = pageById.get(msg.id);
-          if (fresh) return [fresh];
-          return msg.id >= oldestInPage ? [] : [msg];
-        }));
-      }
-
-      // Find the ID of our current latest message
-      const currentLatestId = messages[messages.length - 1]?.id;
-
-      // Filter for messages newer than our current latest
-      const newMessages = latestMessages.filter(msg => msg.id > currentLatestId);
-
-      // Every message in the page is new, so there may be more new ones than the
-      // page holds (the tab was hidden for a while). Appending would leave a silent
-      // gap in the middle of the conversation; reload the latest page instead.
-      if (newMessages.length > 0 && newMessages.length === latestMessages.length && latestMessages.length >= POLL_PAGE_SIZE) {
+      const synced = syncWithLatestPage(messages, latestMessages, hasMore);
+      if (!synced) {
+        // More has happened than the page holds (the tab was hidden for a while)
         await loadConversationHistory(sessionId);
         return;
       }
+      if (synced === messages) return;
 
-      if (newMessages.length > 0) {
-        // Append new messages to the end, keeping the window bounded
-        setMessages(prevMessages => [...prevMessages, ...newMessages].slice(-MAX_LOADED_MESSAGES));
+      setMessages(prevMessages => {
+        // Something was sent or reset here while the page was on its way, so it is out of
+        // date; the next poll catches up.
+        if (prevMessages[prevMessages.length - 1]?.id !== latestIdBefore) return prevMessages;
+        const next = syncWithLatestPage(prevMessages, latestMessages, hasMore) || prevMessages;
+        return next === prevMessages ? prevMessages : next.slice(-MAX_LOADED_MESSAGES);
+      });
+      if (!hasMore) setHasMoreMessages(false); // a reset can leave nothing older to load
 
-        // Auto-scroll if user is near bottom
-        if (isNearBottomRef.current) {
-          setTimeout(() => scrollToBottom('smooth'), 100);
-        }
+      // The end of the conversation moved: follow it if the user was there
+      if (synced[synced.length - 1]?.id !== latestIdBefore && isNearBottomRef.current) {
+        setTimeout(() => scrollToBottom('smooth'), 100);
       }
     } catch (err) {
       if (isAbortError(err)) return;

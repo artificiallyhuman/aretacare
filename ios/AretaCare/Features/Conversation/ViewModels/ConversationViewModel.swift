@@ -740,18 +740,23 @@ final class ConversationViewModel {
         Self.historyCache.invalidateAll()
     }
 
-    // MARK: - Collaborator Polling
+    // MARK: - Polling
 
-    /// Polls for new messages from collaborators. Errors are silently ignored.
+    /// Picks up what changed elsewhere (a collaborator, or the same person on the web):
+    /// messages sent, edited or reset away. Errors are silently ignored.
     func pollForNewMessages(sessionId: String) async {
         guard !isSending, !isLoading else { return }
         guard sessionId == activeSessionId else { return }
         guard !messages.isEmpty else { return }
+        // Reading far back: the newest messages were dropped to save memory, and
+        // `reloadLatestIfNeeded` fetches them when the person returns to the bottom.
+        guard !hasNewerTrimmed else { return }
         // Skip if there are unreconciled temp messages — silentReconcile
         // hasn't replaced temp IDs yet, so the poll would see server messages
         // as "new" and append duplicates. Failed sends keep their temp ID on
         // purpose (for the retry affordance) and must not stall polling.
         guard !messages.contains(where: { $0.id < 0 && !failedMessageIds.contains($0.id) }) else { return }
+        let latestIdBefore = messages.last?.id
 
         do {
             let queryItems = [
@@ -762,56 +767,33 @@ final class ConversationViewModel {
                 APIEndpoints.Conversation.history(sessionId),
                 queryItems: queryItems
             )
-            // The care session may have changed while the request was in flight.
-            guard sessionId == activeSessionId else { return }
-            // Only append truly new messages (positive IDs not already in the list)
-            let existingIds = Set(messages.map(\.id))
-            let newMessages = history.messages.filter { $0.id > 0 && !existingIds.contains($0.id) }
-            let updatedCards = refreshSavingTalkCards(from: history.messages)
-            if !newMessages.isEmpty {
-                messages.append(contentsOf: newMessages)
-            }
-            if !newMessages.isEmpty || updatedCards {
-                Self.historyCache.invalidate(sessionId)
-            }
+            // The care session may have changed while the request was in flight, or a
+            // message been sent or a reset made here, which makes this page out of date.
+            // The next poll catches up.
+            guard sessionId == activeSessionId, !isSending, !isLoading, !hasNewerTrimmed,
+                  messages.last?.id == latestIdBefore else { return }
+
+            let synced = messages.synced(with: history)
+            if !history.hasMore { hasMore = false }  // a reset can leave nothing older to load
+            guard synced != messages else { return }
+            messages = synced
+            totalCount = history.totalCount
+            Self.historyCache.invalidate(sessionId)
         } catch {
             // Silent failure for polling — don't show error banners
         }
     }
 
     /// Picks up a card posted from somewhere else (a CarPlay call) while this chat may be in
-    /// use: appends what's new and updates "saving" cards in place, like the collaborator
-    /// poll. A full reload would drop failed sends (their Retry would then lose the text) and
-    /// loaded older pages. An empty chat simply loads.
+    /// use: applies only what changed, like the poll. A full reload would drop failed sends
+    /// (their Retry would then lose the text) and loaded older pages. An empty chat simply
+    /// loads.
     func mergeLatest(sessionId: String) async {
         if messages.isEmpty {
             await fetchHistory(sessionId: sessionId, forceRefresh: true)
         } else {
             await pollForNewMessages(sessionId: sessionId)
         }
-    }
-
-    /// A Talk card is posted as "saving" and filled in later on the same row (or deleted if
-    /// saving failed); polling otherwise only appends, so collaborators would keep the
-    /// spinner. Updates in place by id, which keeps ForEach identity. Returns whether
-    /// anything changed.
-    private func refreshSavingTalkCards(from page: [MessageResponse]) -> Bool {
-        guard let oldestInPage = page.first?.id else { return false }
-        let pageById = Dictionary(page.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var changed = false
-        for index in messages.indices.reversed() where messages[index].talkSummary?.isSaving == true {
-            let id = messages[index].id
-            if let fresh = pageById[id] {
-                if fresh != messages[index] {
-                    messages[index] = fresh
-                    changed = true
-                }
-            } else if id >= oldestInPage {
-                messages.remove(at: index)  // within the page's range but gone: deleted
-                changed = true
-            }
-        }
-        return changed
     }
 
     // MARK: - Silent Reconciliation

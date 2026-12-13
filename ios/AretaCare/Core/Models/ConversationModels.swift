@@ -62,6 +62,52 @@ struct ConversationHistory: Codable {
     let hasMore: Bool
 }
 
+// MARK: - Sync
+
+extension MessageResponse {
+    /// Whether a fresh copy from the server says the same thing. Covers what can change after
+    /// a message was first shown: an edit, its document being deleted, a Talk card being
+    /// filled in, name tags once the care session is shared. Not the media URLs: every fetch
+    /// signs new ones.
+    func saysTheSame(as fresh: MessageResponse) -> Bool {
+        content == fresh.content
+            && updatedAt == fresh.updatedAt
+            && documentId == fresh.documentId
+            && createdBy == fresh.createdBy
+            && lastEditedBy == fresh.lastEditedBy
+            && messageMetadata == fresh.messageMetadata
+    }
+}
+
+extension Array where Element == MessageResponse {
+    /// These messages (oldest first) brought in line with the server's newest page.
+    ///
+    /// Within the stretch of conversation the page covers, the page is the truth: what's
+    /// missing from it was deleted ("Reset from here" deletes everything after a message).
+    /// Older messages loaded by scrolling up are outside it and stay, unless the page
+    /// doesn't reach back to any of them: that would leave a gap, so only the page is kept.
+    /// Failed sends (negative ids) always stay, for their Retry. Kept messages are left as
+    /// they are, which preserves the chat's row identity and scroll position.
+    ///
+    /// The web client's `syncWithLatestPage` follows the same rules; change them together.
+    func synced(with history: ConversationHistory) -> [MessageResponse] {
+        let page = history.messages
+        let pageById = Dictionary(page.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let overlaps = contains { pageById[$0.id] != nil }
+        let oldestCovered = history.hasMore && overlaps ? (page.map(\.id).min() ?? .min) : .min
+
+        let kept: [MessageResponse] = compactMap { message in
+            if message.id < 0 { return message }
+            if let fresh = pageById[message.id] {
+                return message.saysTheSame(as: fresh) ? message : fresh
+            }
+            return message.id < oldestCovered ? message : nil
+        }
+        let keptIds = Set(kept.map(\.id))
+        return kept + page.filter { !keptIds.contains($0.id) }
+    }
+}
+
 // MARK: - Requests
 
 struct SendMessageRequest: Codable {

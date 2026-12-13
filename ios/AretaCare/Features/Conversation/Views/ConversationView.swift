@@ -176,15 +176,16 @@ struct ConversationView: View {
                     await conversationVM.fetchHistory(sessionId: newId)
                 }
             }
-            // Poll for new messages from collaborators every 10 seconds. The
-            // task id includes the collaborator count so polling starts when
-            // someone is invited mid-session (id-only-on-session meant the
-            // guard was evaluated once and never again).
+            // Pick up what changed elsewhere: every 10 seconds in a shared care session, and
+            // every 30 otherwise, for the same person on the web. (After time in the
+            // background the first poll runs at once: the wait counts time asleep.) The task
+            // id includes the collaborator count, so the pace changes when someone is
+            // invited mid-session.
             .task(id: "\(currentSessionId ?? "")-\(sessionVM.currentSession?.collaborators.count ?? 0)") {
-                guard let sessionId = currentSessionId,
-                      !(sessionVM.currentSession?.collaborators.isEmpty ?? true) else { return }
+                guard let sessionId = currentSessionId else { return }
+                let isShared = !(sessionVM.currentSession?.collaborators.isEmpty ?? true)
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(10))
+                    try? await Task.sleep(for: .seconds(isShared ? 10 : 30))
                     guard !Task.isCancelled else { break }
                     await conversationVM.pollForNewMessages(sessionId: sessionId)
                 }
