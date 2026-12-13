@@ -1555,7 +1555,8 @@ class OpenAIService:
                     "description": data.get("description", "Document uploaded")[:200]  # Limit length
                 }
             except (json.JSONDecodeError, KeyError) as e:
-                logger.error(f"Failed to parse document categorization response: {e}, Response: {response}")
+                # The reply describes the document: log its size, never its text.
+                logger.error(f"Failed to parse document categorization response ({len(response)} chars): {type(e).__name__}")
                 return {
                     "category": ai_config.FALLBACK_DOCUMENT_CATEGORY,
                     "description": f"Document: {filename}"[:200]
@@ -1607,7 +1608,7 @@ class OpenAIService:
                     "summary": data.get("summary", "Audio recording")[:200]  # Limit length
                 }
             except (json.JSONDecodeError, KeyError) as e:
-                logger.error(f"Failed to parse audio categorization response: {e}, Response: {response}")
+                logger.error(f"Failed to parse audio categorization response ({len(response)} chars): {type(e).__name__}")
                 return {
                     "category": ai_config.FALLBACK_AUDIO_CATEGORY,
                     "summary": "Audio recording"
@@ -2058,7 +2059,6 @@ The user is now responding to THIS message above. Interpret their response accor
                         source="services.openai.transcribe_audio",
                         error=e,
                         level="ERROR",
-                        details={"filename": filename}
                     )
                 except Exception:
                     pass
@@ -2073,7 +2073,7 @@ The user is now responding to THIS message above. Interpret their response accor
                     source="services.openai.transcribe_audio",
                     error=last_exception,
                     level="ERROR",
-                    details={"filename": filename, "retries_exhausted": True}
+                    details={"retries_exhausted": True}
                 )
             except Exception:
                 pass

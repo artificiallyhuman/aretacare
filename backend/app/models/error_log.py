@@ -1,7 +1,9 @@
 from sqlalchemy import Column, Integer, String, DateTime, Text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import validates
 from datetime import datetime
 from app.core.database import Base
+from app.core.log_redaction import scrub_text
 
 
 class ErrorLog(Base):
@@ -16,3 +18,9 @@ class ErrorLog(Base):
     user_id = Column(String, nullable=True)  # If error is user-specific
     session_id = Column(String, nullable=True)  # If error is session-specific
     details = Column(JSONB, nullable=True)  # Additional context
+
+    # Here rather than at each caller: exception text quotes emails, presigned links and
+    # rejected values, whoever logs it.
+    @validates("message", "stack_trace")
+    def _scrub(self, _key, value):
+        return scrub_text(value)

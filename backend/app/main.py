@@ -15,6 +15,7 @@ from app.core.database import engine, Base, SessionLocal
 from app.core.migrations import run_migrations
 from app.core.rate_limit import limiter, rate_limit_exceeded_handler, cleanup_rate_limit_storage
 from app.core.security_headers import SecurityHeadersMiddleware
+from app.core.background_tasks import drain_background_tasks
 from app.core.body_limit import BodySizeLimitMiddleware, upload_body_limit
 from app.core.sentry import init_sentry
 from app.api import api_router
@@ -513,6 +514,9 @@ async def stop_periodic_tasks():
     await fail_inflight_transcriptions()
     # Live Talk calls: flush each transcript and hand the row to another instance.
     await shutdown_talk_sessions()
+    # Journal entries still being written for a document or a chat turn have nothing to
+    # resume from, so wait for them. Last: the two above hand work over within seconds.
+    await drain_background_tasks()
 
 
 @app.api_route("/", methods=["GET", "HEAD"])

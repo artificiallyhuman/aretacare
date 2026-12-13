@@ -283,7 +283,7 @@ async def delete_audio_recording(
     # Delete from S3
     try:
         await s3_service.delete_file(recording.s3_key)
-        logger.info(f"Deleted audio file from S3: {recording.s3_key}")
+        logger.info(f"Deleted audio file for recording {recording_id} from S3")
     except Exception as e:
         logger.error(f"Failed to delete audio file from S3: {str(e)}")
         # Continue with database deletion even if S3 deletion fails
@@ -425,7 +425,7 @@ async def retranscribe_audio_recording(
         use_semaphore=True,
         job_id=job_id,
     )
-    logger.info(f"Retranscription started for audio recording {recording_id} (source: {source_key})")
+    logger.info(f"Retranscription started for audio recording {recording_id}")
 
     return {
         "recording_id": recording_id,

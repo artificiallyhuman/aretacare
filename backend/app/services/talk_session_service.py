@@ -1414,7 +1414,7 @@ async def _save_recording(talk_id: str, claimed: dict, turns: List[dict], durati
     # Same per-instance limit as upload transcoding: both run ffmpeg on a small box.
     async with _stage_limiter(True):
         await asyncio.to_thread(_mix_to_mp3, recorder)
-    _source_key, mp3_key = build_audio_keys(claimed["session_id"], name, ".mp3")
+    _source_key, mp3_key = build_audio_keys(claimed["session_id"], ".mp3")
     if not await s3_service.upload_file_from_path(recorder.mp3_path, mp3_key, "audio/mpeg", filename):
         raise RuntimeError("S3 upload of the Talk recording failed")
     try:

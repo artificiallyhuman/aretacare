@@ -196,7 +196,7 @@ AretaCare implements comprehensive security measures:
 - **Error Logging**: Application errors logged for debugging (30-day retention)
 - **Log Redaction**: Server log lines mask email addresses and drop query-string values such as one-time tokens and search text
 - **API Logging**: OpenAI API calls tracked (30-day retention)
-- **Error Monitoring**: Crash/error reporting via Sentry on all platforms with strict PII controls — default PII collection disabled, request bodies never captured, auth headers stripped, URL query strings removed from backend and web events and performance traces, server-side data scrubbing enabled, no session replay (see `docs/SECURITY_IMPLEMENTATION.md` for details)
+- **Error Monitoring**: Crash/error reporting via Sentry on all platforms with strict PII controls — default PII collection disabled, request bodies never captured, only a short allowlist of request headers kept on the backend, URL query strings removed from backend and web events and performance traces, server-side data scrubbing enabled, no session replay (see `docs/SECURITY_IMPLEMENTATION.md` for details)
 - **Email Notifications**: Users notified of security-relevant events (MFA enabled/disabled, new passkey, new trusted device)
 
 ### AI Safety

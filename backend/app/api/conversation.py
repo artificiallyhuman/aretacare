@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func, cast, Integer
 from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
+from app.core.background_tasks import start_background_task
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db
 from app.core.rate_limit import limiter, RateLimits
@@ -101,6 +102,24 @@ def _calculate_usage_patterns(db: Session, session_id: str) -> dict:
         "journal_entries_30d": journal_30d
     }
 
+
+# Earlier messages sent to the model with a new one.
+CHAT_HISTORY_MESSAGES = 29
+
+
+def _messages_before(db: Session, session_id: str, message_id: int) -> list:
+    """The conversation leading up to a message just saved, oldest first, for the model.
+
+    By ID, not "all but the last row": in a shared care session another person's message
+    can be saved in between, and it, not ours, is then the last one.
+    """
+    rows = db.query(Conversation).filter(
+        Conversation.session_id == session_id,
+        Conversation.id < message_id,
+    ).order_by(Conversation.created_at.desc(), Conversation.id.desc()).limit(CHAT_HISTORY_MESSAGES).all()
+    return [{"role": row.role.value, "content": row.content} for row in reversed(rows)]
+
+
 router = APIRouter(prefix="/conversation", tags=["conversation"])
 
 # How long a chat turn may run, from its start, before it answers without waiting for its
@@ -111,10 +130,6 @@ router = APIRouter(prefix="/conversation", tags=["conversation"])
 # running then finishes in the background. Neither client reads the synthesis fields of
 # the response.
 TURN_RESPONSE_BUDGET_SECONDS = 90
-
-# Strong references to synthesis still running after its turn answered (a bare
-# create_task may be garbage-collected mid-run).
-_synthesis_tasks: set = set()
 
 
 def _synthesis_unavailable(warning: str):
@@ -368,15 +383,7 @@ async def send_message(
         db.commit()
         db.refresh(user_message)
 
-        # Get conversation history for context (most recent 30 messages)
-        history = db.query(Conversation).filter(
-            Conversation.session_id == session_id
-        ).order_by(Conversation.created_at.desc()).limit(30).all()[::-1]
-
-        history_messages = [
-            {"role": msg.role.value, "content": msg.content}
-            for msg in history[:-1]  # Exclude the message we just added
-        ]
+        history_messages = _messages_before(db, session_id, user_message.id)
 
         # Get journal context (older, recent, and semantically relevant)
         journal_service = JournalService(db)
@@ -468,7 +475,7 @@ async def send_message(
         # the turn is inside TURN_RESPONSE_BUDGET_SECONDS; past that it finishes in the
         # background.
         synthesis_done = asyncio.get_running_loop().create_future()
-        synthesis_task = asyncio.create_task(_synthesize_turn(
+        start_background_task(_synthesize_turn(
             synthesis_done,
             session_id=session_id,
             user_id=user_id,
@@ -482,9 +489,7 @@ async def send_message(
             audio_recording_id=user_message_audio_id,
             user_date=user_date,
             restated_records=bool(lookup_runner and lookup_runner.calls),
-        ))
-        _synthesis_tasks.add(synthesis_task)
-        synthesis_task.add_done_callback(_synthesis_tasks.discard)
+        ), name=f"chat-synthesis-{assistant_message_id}")
         wait_seconds = max(TURN_RESPONSE_BUDGET_SECONDS - (time.monotonic() - turn_started), 1.0)
         try:
             synthesis_result = await asyncio.wait_for(asyncio.shield(synthesis_done), timeout=wait_seconds)
@@ -1013,7 +1018,7 @@ async def transcribe_audio(
                 ip_address=security_service.get_client_ip(request),
                 user_agent=security_service.get_user_agent(request),
                 endpoint="/api/conversation/transcribe",
-                details=f"Blocked audio extension: {file_ext}, filename: {audio.filename}"
+                details=f"Blocked audio extension: {file_ext}"
             )
             raise HTTPException(
                 status_code=400,
@@ -1034,7 +1039,7 @@ async def transcribe_audio(
                 ip_address=security_service.get_client_ip(request),
                 user_agent=security_service.get_user_agent(request),
                 endpoint="/api/conversation/transcribe",
-                details=f"Invalid audio format: {file_ext}, content_type: {audio.content_type}"
+                details=f"Invalid audio format, content_type: {audio.content_type}"
             )
             raise HTTPException(
                 status_code=400,
@@ -1057,7 +1062,7 @@ async def transcribe_audio(
                     ip_address=security_service.get_client_ip(request),
                     user_agent=security_service.get_user_agent(request),
                     endpoint="/api/conversation/transcribe",
-                    details=f"Audio file size exceeds limit (>{MAX_AUDIO_FILE_SIZE} bytes), filename: {audio.filename}"
+                    details=f"Audio file size exceeds limit (>{MAX_AUDIO_FILE_SIZE} bytes)"
                 )
             raise
 
@@ -1099,7 +1104,7 @@ async def transcribe_audio(
                     raise audio_too_long_error(probed_duration)
 
                 original_name = audio.filename.rsplit('.', 1)[0] if '.' in audio.filename else audio.filename
-                source_key, mp3_key = build_audio_keys(session_id, original_name, file_ext)
+                source_key, mp3_key = build_audio_keys(session_id, file_ext)
                 source_content_type = _AUDIO_CONTENT_TYPES.get(file_ext) or audio.content_type or 'application/octet-stream'
 
                 # Persist the ORIGINAL before anything slow: from here on a worker
@@ -1164,7 +1169,6 @@ async def transcribe_audio(
                         error=e,
                         user_id=user_id,
                         session_id=session_id,
-                        details={"filename": original_filename}
                     )
                 except Exception:
                     pass  # Don't let error logging crash the app
@@ -1228,7 +1232,6 @@ async def transcribe_audio(
                 error=e,
                 user_id=current_user.id,
                 session_id=session_id,
-                details={"filename": audio.filename}
             )
         except Exception as log_error:
             logger.error(f"Failed to log error to database: {log_error}")

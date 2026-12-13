@@ -1,6 +1,8 @@
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, ForeignKey
+from sqlalchemy.orm import validates
 from sqlalchemy.sql import func
 from app.core.database import Base
+from app.core.log_redaction import scrub_text
 
 
 class ApiLog(Base):
@@ -17,3 +19,8 @@ class ApiLog(Base):
     response_time_ms = Column(Integer, nullable=True)  # Response time in milliseconds
     user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+    @validates("error_message")
+    def _scrub(self, _key, value):
+        # OpenAI's errors can quote the presigned link it failed to fetch.
+        return scrub_text(value)

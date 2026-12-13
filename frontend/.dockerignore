@@ -1,0 +1,5 @@
+# The image installs its own packages. Without this, `COPY . .` lays the host's
+# node_modules (often older, sometimes another platform's) over them.
+node_modules
+dist
+.env

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from app.core.background_tasks import start_background_task
 from app.core.database import get_db
 from app.core.rate_limit import limiter, RateLimits
 from app.core.upload import read_upload_with_limit
@@ -23,10 +24,6 @@ import time
 import uuid
 import logging
 
-# Strong references to in-flight journal-synthesis tasks (create_task alone is
-# GC-able); discarded by each task's done callback.
-_synthesis_tasks: set = set()
-
 logger = logging.getLogger(__name__)
 
 # Cap the pixel count Pillow will decode. Uploads are capped at 30MB, but a highly
@@ -46,6 +43,15 @@ ALLOWED_CONTENT_TYPES = [
     "image/mpo",  # Multi-Picture Object (stereoscopic images from iPhone, etc.) - converted to JPEG
     "text/plain",
 ]
+
+# What a stored object's key ends in, by the content type it is stored with.
+S3_KEY_EXTENSIONS = {
+    "application/pdf": "pdf",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "text/plain": "txt",
+}
 
 # Explicitly blocked file types for security
 BLOCKED_FILE_EXTENSIONS = [
@@ -322,7 +328,7 @@ async def upload_document(
             ip_address=security_service.get_client_ip(request),
             user_agent=security_service.get_user_agent(request),
             endpoint="/api/documents/upload",
-            details=f"Blocked file extension: {file_extension}, filename: {safe_filename}"
+            details=f"Blocked file extension: {file_extension}"
         )
         raise HTTPException(
             status_code=400,
@@ -340,7 +346,7 @@ async def upload_document(
             ip_address=security_service.get_client_ip(request),
             user_agent=security_service.get_user_agent(request),
             endpoint="/api/documents/upload",
-            details=f"Blocked MIME type: {file.content_type}, filename: {safe_filename}"
+            details=f"Blocked MIME type: {file.content_type}"
         )
         raise HTTPException(
             status_code=400,
@@ -358,7 +364,7 @@ async def upload_document(
             ip_address=security_service.get_client_ip(request),
             user_agent=security_service.get_user_agent(request),
             endpoint="/api/documents/upload",
-            details=f"Invalid file type: {file.content_type}, filename: {safe_filename}"
+            details=f"Invalid file type: {file.content_type}"
         )
         raise HTTPException(
             status_code=400,
@@ -385,9 +391,21 @@ async def upload_document(
                 ip_address=security_service.get_client_ip(request),
                 user_agent=security_service.get_user_agent(request),
                 endpoint="/api/documents/upload",
-                details=f"File size exceeds limit (>{max_size} bytes), filename: {safe_filename}"
+                details=f"File size exceeds limit (>{max_size} bytes)"
             )
         raise
+
+    # Read now: ending the transaction below expires the ORM objects, and touching one
+    # afterwards would quietly check a connection back out.
+    user_id = current_user.id
+    user_email = current_user.email
+    # Return the connection to the pool. Nothing is pending, and everything up to the save
+    # at the end (decoding, S3, OCR, categorization) can take UPLOAD_RESPONSE_BUDGET_SECONDS
+    # without needing the database.
+    db.rollback()
+
+    # Objects stored for this upload that no document row refers to yet.
+    stored_keys = []
 
     try:
 
@@ -406,12 +424,12 @@ async def upload_document(
                 security_service.log_event(
                     db=db,
                     event_type="upload_failure",
-                    email=current_user.email,
-                    user_id=current_user.id,
+                    email=user_email,
+                    user_id=user_id,
                     ip_address=security_service.get_client_ip(request),
                     user_agent=security_service.get_user_agent(request),
                     endpoint="/api/documents/upload",
-                    details=f"Invalid image content: {error_message}, filename: {safe_filename}"
+                    details=f"Invalid image content: {error_message}"
                 )
                 raise HTTPException(
                     status_code=400,
@@ -429,26 +447,22 @@ async def upload_document(
                 security_service.log_event(
                     db=db,
                     event_type="upload_failure",
-                    email=current_user.email,
-                    user_id=current_user.id,
+                    email=user_email,
+                    user_id=user_id,
                     ip_address=security_service.get_client_ip(request),
                     user_agent=security_service.get_user_agent(request),
                     endpoint="/api/documents/upload",
-                    details=f"Invalid PDF content: {error_message}, filename: {safe_filename}"
+                    details=f"Invalid PDF content: {error_message}"
                 )
                 raise HTTPException(
                     status_code=400,
                     detail=f"Invalid PDF file: {error_message}"
                 )
 
-        # Generate unique S3 key (with optional environment prefix for shared buckets)
-        # Use correct extension based on actual content type (e.g., .jpg for converted MPO files)
-        if actual_content_type == 'image/jpeg':
-            file_extension = 'jpg'
-        elif actual_content_type == 'image/png':
-            file_extension = 'png'
-        else:
-            file_extension = safe_filename.split('.')[-1] if '.' in safe_filename else 'bin'
+        # Generate unique S3 key (with optional environment prefix for shared buckets).
+        # The extension comes from the content type, not the name: an MPO was converted to
+        # JPEG, and what follows the last dot of a name isn't always an extension.
+        file_extension = S3_KEY_EXTENSIONS.get(actual_content_type, 'bin')
         s3_key = s3_service.get_prefixed_key(f"documents/{session_id}/{uuid.uuid4()}.{file_extension}")
 
         # Upload to S3 (with Content-Disposition header for security)
@@ -456,6 +470,7 @@ async def upload_document(
 
         if not upload_success:
             raise HTTPException(status_code=500, detail="Failed to upload file to storage")
+        stored_keys.append(s3_key)
 
         # Extract text from document (runs in thread pool)
         # For PDFs, use the method that returns extraction method info
@@ -483,8 +498,10 @@ async def upload_document(
                     "image/png"
                 )
                 if not thumbnail_upload_success:
-                    logger.warning(f"Failed to upload thumbnail for {safe_filename}")
+                    logger.warning("Failed to upload a document's thumbnail")
                     thumbnail_s3_key = None
+                else:
+                    stored_keys.append(thumbnail_s3_key)
 
         # Use AI to categorize document and generate description
         # Wrapped in try/except for backward compatibility - if AI fails, document still uploads
@@ -499,7 +516,7 @@ async def upload_document(
                 content_type=actual_content_type,
                 document_url=document_url,
                 extracted_text=extracted_text or "",
-                user_id=current_user.id,
+                user_id=user_id,
                 deadline=upload_started + UPLOAD_RESPONSE_BUDGET_SECONDS,
             )
             # Convert category string to enum (with fallback to OTHER)
@@ -509,8 +526,15 @@ async def upload_document(
                 doc_category = DocumentCategory.OTHER
             ai_description = categorization.get("description", "")
         except Exception as e:
-            logger.warning(f"AI categorization failed for {safe_filename}: {e}. Document will upload without category.")
+            logger.warning(f"AI categorization of a document failed: {e}. It will upload without a category.")
             # Leave doc_category and ai_description as None for backward compatibility
+
+        # The care session may have been deleted, or this person removed from it, since the
+        # check at the start.
+        session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+        if not session:
+            raise HTTPException(status_code=404, detail="Care session not found")
+        check_session_access(session, user_id, db)
 
         # Create document record with AI metadata (or None if AI failed)
         document = DocumentModel(
@@ -522,11 +546,12 @@ async def upload_document(
             extracted_text=extracted_text,
             category=doc_category,
             ai_description=ai_description,
-            uploaded_by_user_id=current_user.id  # Track uploader for collaborative sessions
+            uploaded_by_user_id=user_id  # Track uploader for collaborative sessions
         )
 
         db.add(document)
         db.commit()
+        stored_keys.clear()
         db.refresh(document)
 
         # Create journal entry from document content (only for management page uploads)
@@ -538,7 +563,6 @@ async def upload_document(
             # Uses a separate DB session since the request session closes after the response is sent.
             _doc_filename = safe_filename
             _doc_id = document.id
-            _doc_user_id = current_user.id
 
             async def _run_journal_synthesis():
                 from app.core.database import SessionLocal
@@ -563,7 +587,7 @@ async def upload_document(
                         extracted_text=extracted_text or "",
                         entry_date=entry_date,
                         document_id=_doc_id,
-                        user_id=_doc_user_id
+                        user_id=user_id
                     )
 
                     if synthesis_result.should_create and len(synthesis_result.suggested_entries) > 0:
@@ -571,18 +595,11 @@ async def upload_document(
                     else:
                         logger.info("Background: No journal entries created from document upload")
                 except Exception as e:
-                    logger.warning(f"Background journal synthesis failed for {_doc_filename}: {e}")
+                    logger.warning(f"Background journal synthesis failed for document {_doc_id}: {e}")
                 finally:
                     bg_db.close()
 
-            # asyncio.create_task, not BackgroundTasks: on FastAPI 0.104 the get_db
-            # yield-teardown runs *after* background tasks, so a BackgroundTask
-            # pins the request's pooled connection for the whole synthesis (the
-            # same reason the audio transcription job is a create_task). The set
-            # keeps a strong reference so the task can't be garbage-collected.
-            synthesis_task = asyncio.create_task(_run_journal_synthesis(), name=f"doc-synthesis-{_doc_id}")
-            _synthesis_tasks.add(synthesis_task)
-            synthesis_task.add_done_callback(_synthesis_tasks.discard)
+            start_background_task(_run_journal_synthesis(), name=f"doc-synthesis-{_doc_id}")
         else:
             logger.info("Skipping journal synthesis for conversation document upload (will synthesize in conversation)")
 
@@ -629,8 +646,13 @@ async def upload_document(
 
     except HTTPException:
         # Re-raise HTTP exceptions (validation errors, etc.)
+        await s3_service.delete_files(stored_keys)
         raise
     except Exception as e:
+        # A failed save leaves the session unusable until it is rolled back, and the error
+        # log below writes through it.
+        db.rollback()
+        await s3_service.delete_files(stored_keys)
         # Log unexpected errors to database
         try:
             from app.services.error_logger import log_database_error
@@ -638,10 +660,9 @@ async def upload_document(
                 db=db,
                 source="api.documents.upload_document",
                 error=e,
-                user_id=current_user.id,
+                user_id=user_id,
                 session_id=session_id,
                 details={
-                    "filename": safe_filename,
                     "content_type": file.content_type,
                     "file_size": len(file_content)
                 }

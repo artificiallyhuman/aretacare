@@ -162,10 +162,9 @@ While MFA is on, **adding a factor and turning MFA off** require step-up too:
 `POST /mfa/totp/setup`, `POST /mfa/passkey/register/options` (the follow-up verify calls
 only complete what these started) and `POST /mfa/disable` (password checked first, so a
 wrong password returns `400 {"detail": "Incorrect password"}` without a verification prompt). Otherwise a stolen access
-token could add the attacker's own factor, which then passes every later step-up. iOS
-builds before 2.0.0 (by `X-Client-Type`/`X-App-Version`) are exempt while
-`STEP_UP_EXEMPT_LEGACY_IOS` is `TRUE`, because they cannot answer the demand; set it to
-`FALSE` once no such builds remain.
+token could add the attacker's own factor, which then passes every later step-up. No client
+version is exempt; iOS builds before 2.0.0 cannot answer the demand and need an update (or
+the web app) for these actions.
 
 Step-up runs *before* the last-factor check, so removing your only remaining factor returns
 `403` until you verify and `400` afterwards. That `400` carries a plain-string detail

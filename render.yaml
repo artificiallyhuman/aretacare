@@ -34,6 +34,10 @@ services:
       targetMemoryPercent: 80
       targetCPUPercent: 70
     healthCheckPath: /api/health
+    # How long an old instance may take to finish before it is killed (Render's default is
+    # 30). Its traffic has already moved to the new one; this covers open requests (20 s)
+    # and then journal entries still being written (75 s, core/background_tasks.py).
+    maxShutdownDelaySeconds: 120
     # The onrender.com address is disabled in the dashboard (Settings → Custom Domains →
     # Render Subdomain), so the service is reachable only at api.aretacare.com, behind
     # Cloudflare. Deliberately not set here: Blueprint sync refuses

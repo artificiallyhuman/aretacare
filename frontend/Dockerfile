@@ -1,4 +1,5 @@
-FROM node:18-alpine
+# Same major as CI. The Sentry build plugin vite.config.js loads needs 20.19 or newer.
+FROM node:22-alpine
 
 WORKDIR /app
 

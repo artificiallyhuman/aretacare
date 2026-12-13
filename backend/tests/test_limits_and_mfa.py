@@ -43,8 +43,7 @@ def test_totp_setup_is_refused_when_an_authenticator_is_already_verified(client,
 # --- Step-up on adding a factor and turning MFA off ---------------------------------
 #
 # With MFA on, a stolen access token alone must not be able to add the attacker's own
-# factor (which then passes every later step-up) or switch MFA off. iOS builds before
-# 2.0.0 cannot answer the demand and stay exempt while STEP_UP_EXEMPT_LEGACY_IOS is on.
+# factor (which then passes every later step-up) or switch MFA off.
 
 ADD_FACTOR_ROUTES = ["/api/mfa/passkey/register/options", "/api/mfa/totp/setup"]
 
@@ -80,25 +79,24 @@ def test_adding_the_first_factor_needs_no_step_up(client, alice, path):
     assert client.post(path, headers=alice.auth_headers(client)).status_code == 200
 
 
-@pytest.mark.parametrize("app_version, exempt", [
-    (None, True),       # iOS builds before 1.0.9 send no version
-    ("1.0.9", True),
-    ("1.12.3", True),
-    ("2.0.0", False),
-    ("2.1", False),
-])
-def test_ios_builds_before_2_0_are_exempt_until_the_setting_is_off(client, db, alice, monkeypatch, app_version, exempt):
-    from app.api import mfa as mfa_api
-
+@pytest.mark.parametrize("app_version", [None, "1.0.9", "1.12.3", "2.0.0", "2.1"])
+def test_no_ios_version_is_exempt_from_step_up(client, db, alice, app_version):
+    """The version header is the caller's own claim, so it can't relax this."""
     headers = {**_signed_in_with_mfa_on(client, db, alice), "X-Client-Type": "ios"}
     if app_version:
         headers["X-App-Version"] = app_version
-    path = "/api/mfa/passkey/register/options"
 
-    assert client.post(path, headers=headers).status_code == (200 if exempt else 403)
+    for path in ADD_FACTOR_ROUTES:
+        refused = client.post(path, headers=headers)
+        assert refused.status_code == 403
+        assert refused.json()["detail"]["code"] == "MFA_REQUIRED"
+        # Builds that only show the server's message are pointed at an update.
+        assert "update AretaCare" in refused.json()["detail"]["message"]
 
-    monkeypatch.setattr(mfa_api.settings, "STEP_UP_EXEMPT_LEGACY_IOS", False)
-    assert client.post(path, headers=headers).status_code == 403
+    refused = client.post("/api/mfa/disable", json={"password": alice.password}, headers=headers)
+    assert refused.status_code == 403
+    db.expire_all()
+    assert db.get(User, alice.user_id).mfa_enabled is True
 
 
 def test_turning_mfa_off_needs_the_password_and_then_step_up(client, db, alice):

@@ -357,7 +357,9 @@ const Conversation = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSessionId]);
 
-  // Poll for new messages from collaborators (every 10 seconds)
+  // Poll for new messages from collaborators, and for a reply whose request was cut off
+  // (every 10 seconds)
+  const latestMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
     if (activeSessionId && messages.length > 0) {
       const interval = setInterval(() => {
@@ -368,9 +370,12 @@ const Conversation = () => {
 
       return () => clearInterval(interval);
     }
-    // Intentionally excluding checkForNewMessages from deps - re-create interval on session/messages change
+    // checkForNewMessages reads the messages of the render it was created in, so the
+    // interval is re-created whenever what it compares against changes. The last ID, not
+    // just the count: a saved message replaces its temporary copy one for one, and a poll
+    // still comparing with the temporary ID never finds anything newer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, messages.length]);
+  }, [activeSessionId, messages.length, latestMessageId, isAITyping]);
 
   const loadConversationHistory = async (sessionId = activeSessionId) => {
     if (!sessionId) return;
@@ -407,11 +412,12 @@ const Conversation = () => {
   // Merge server-side messages newer than what we already hold, instead of
   // replacing state with the newest page. A full reload after send/timeout would
   // discard every older message the user paged in via "Load older messages".
+  // Returns the server's latest page, or null if it couldn't be loaded.
   const mergeLatestMessages = async (sessionId = activeSessionId) => {
-    if (!sessionId) return;
+    if (!sessionId) return null;
     try {
       const response = await conversationAPI.getHistory(sessionId, MESSAGE_PAGE_SIZE, 0);
-      if (sessionId !== activeSessionIdRef.current) return;
+      if (sessionId !== activeSessionIdRef.current) return null;
       const latestMessages = response.data.messages || [];
 
       setMessages(prevMessages => {
@@ -425,9 +431,10 @@ const Conversation = () => {
         return [...persisted, ...additions].slice(-MAX_LOADED_MESSAGES);
       });
       setHistoryLoaded(true);
+      return latestMessages;
     } catch (err) {
-      if (isAbortError(err)) return;
-      console.error('Error refreshing conversation history:', err);
+      if (!isAbortError(err)) console.error('Error refreshing conversation history:', err);
+      return null;
     }
   };
 
@@ -599,6 +606,7 @@ const Conversation = () => {
 
     setLoading(true);
     setError('');
+    const knownIds = new Set(messages.map(msg => msg.id));
 
     // Create temporary user message to display immediately
     const tempUserMessage = {
@@ -716,20 +724,37 @@ const Conversation = () => {
       await mergeLatestMessages(activeSessionId);
     } catch (err) {
       console.error('Error sending message:', err);
-      const isTimeout = isAbortError(err);
-      const errorMessage = isTimeout
-        ? 'Response took too long. Your message was saved — please check back in a moment.'
-        : (apiErrorMessage(err, 'Failed to send message. Please try again.'));
-      setError(errorMessage);
-      // Auto-clear error after 8 seconds
-      setTimeout(() => setError(''), 8000);
-      if (isTimeout) {
+      let errorMessage;
+      if (isAbortError(err)) {
+        errorMessage = 'Response took too long. Your message was saved — please check back in a moment.';
         // On timeout, keep user message visible (it was saved server-side) and merge in the result
         setTimeout(() => mergeLatestMessages(activeSessionId), 3000);
       } else {
-        // Remove the temporary message on non-timeout error
+        // The server saves a message before it asks the AI, so a failed send has usually
+        // stored it. Show that copy: "try again" over a message that had vanished made
+        // people send it twice.
+        const latest = await mergeLatestMessages(activeSessionId);
+        const saved = latest?.find(
+          msg => msg.role === 'user' && msg.content === content && !knownIds.has(msg.id)
+        );
+        // Not saved, or no way to tell: take the unsent copy down
         setMessages(prevMessages => prevMessages.filter(msg => msg.id !== tempUserMessage.id));
+
+        const status = err.response?.status;
+        if (saved && latest.some(msg => msg.role === 'assistant' && msg.id > saved.id)) {
+          errorMessage = ''; // only the response was lost; the reply is on screen
+        } else if (saved && status === 500) {
+          errorMessage = "AretaCare didn't get to reply to your last message. Ask again to get an answer.";
+        } else if (saved && !(status >= 400 && status < 500)) {
+          // The connection dropped or timed out on the way; the server may still be writing
+          errorMessage = 'Your message was saved. The reply may take a moment to appear.';
+        } else {
+          errorMessage = apiErrorMessage(err, 'Failed to send message. Please try again.');
+        }
       }
+      setError(errorMessage);
+      // Auto-clear error after 8 seconds
+      setTimeout(() => setError(''), 8000);
       // Reset the flag on error
       expectingAIResponse.current = false;
     } finally {

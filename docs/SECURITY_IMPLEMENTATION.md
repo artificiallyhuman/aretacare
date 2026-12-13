@@ -93,9 +93,8 @@ Flow:
 
 Adding a factor and turning MFA off are gated because a stolen access token could otherwise
 register the attacker's own passkey or authenticator, which then satisfies every later
-step-up. iOS builds before 2.0.0 cannot answer the demand on those three routes and are
-exempt while `STEP_UP_EXEMPT_LEGACY_IOS` is `TRUE` (the version header is self-declared, so
-this is a temporary gap; turn the setting off once Sentry shows no such builds).
+step-up. This applies to every client version. iOS builds before 2.0.0 cannot answer the
+demand on those three routes and need an update (or the web app) to make these changes.
 
 `POST /mfa/totp/setup` returns `400` while a verified authenticator app exists. Replacing an
 authenticator is therefore remove (step-up gated, above) and then set up again; setup can
@@ -384,11 +383,14 @@ Sentry is used for error/crash monitoring on all three platforms (backend, web, 
 - Request bodies are never captured (`max_request_body_size="never"` on the backend; request data deleted in the web `beforeSend` hook)
 - Query strings are stripped from event URLs, network breadcrumbs, and navigation breadcrumbs on the backend and web (presigned S3 links travel in query params; password-reset / email-verify / invite tokens travel in navigation `from`/`to` paths). The web client applies the same reduction to performance transactions and spans, and click breadcrumbs record only that an interaction happened, not the element's label. The iOS client reduces network breadcrumb URLs to their path and removes the separate `http.query` / `http.fragment` fields the SDK copies onto network breadcrumbs and spans, and the query string and fragment of failed-request events
 - The backend engine is created with `hide_parameters=True`, so SQL errors never include bound values
-- Auth-related headers (`Authorization`, `Cookie`, MFA/trusted-device headers) are removed before send
+- One scrubber (`_scrub_event` in `app/core/sentry.py`) handles backend errors and performance traces alike. The SDK has a separate hook for each, so both must stay registered; `tests/test_sentry_scrubbing.py` checks the payloads themselves
+- Request headers are an allowlist on the backend (`User-Agent`, `Content-Type`, `Content-Length`, `X-Client-Type`, `X-App-Version`); every other header is dropped, credentials and client addresses included
+- S3 URLs are reduced to the host on the backend and web, because the object keys of older recordings end in the uploaded file's name
 - Stack-frame local variables are never attached on the backend (`include_local_variables=False`). The Python SDK attaches them by default, and frames up the ASGI stack hold the raw `scope`/`request` (bearer token, refresh-token cookie, MFA action token, query-string tokens) plus parsed request bodies. Neither `before_send` nor the key-based scrubber can reach them, since headers sit in byte-tuple lists
 - A recursive event scrubber redacts content-bearing field names (message, journal, transcript, email, tokens, etc.)
 - Backend log lines become breadcrumbs only, never standalone events (formatted log strings may embed user data)
-- Backend log lines themselves are redacted where they are created (`app/core/log_redaction.py`, a log-record factory installed first thing in `main.py`), so the same rule covers the hosting provider's log store and Sentry breadcrumbs: email addresses keep only their first character and domain (`r***@example.com`), and request-log lines keep query parameter names but only the values of counts, dates, IDs and flags (`/auth/verify-email?token=[redacted]`, `?search=[redacted]`)
+- Backend log lines themselves are redacted where they are created (`app/core/log_redaction.py`, a log-record factory installed first thing in `main.py`), so the same rule covers the hosting provider's log store and Sentry breadcrumbs: email addresses keep only their first character and domain (`r***@example.com`), and request-log lines keep query parameter names but only the values of counts, dates, IDs and flags (`/auth/verify-email?token=[redacted]`, `?search=[redacted]`). Messages and tracebacks also lose URL query strings, S3 paths, the values Postgres and Pydantic errors quote, and the same scrubber (`scrub_text`) runs on what is written to `error_logs` and `api_logs` and on exception text sent to Sentry
+- Uploaded file names, transcripts and model replies are never put in a log line, a security-log entry or an error record: pattern-based scrubbing can't recognise them. Log the record's ID, a size or a type instead. New S3 object keys contain no file name either
 - iOS never attaches screenshots or view hierarchy; session replay is not used on any platform
 - Server-side data scrubbing and IP-storage prevention are additionally enabled in Sentry project settings as defense-in-depth
 - Sentry is disabled entirely when no DSN is configured (the local-development default)

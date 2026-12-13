@@ -223,16 +223,19 @@ def _read_file_bytes(path: str) -> bytes:
 # S3 key layout
 # ---------------------------------------------------------------------------
 
-def build_audio_keys(session_id: str, original_name: str, file_ext: str) -> Tuple[str, str]:
+def build_audio_keys(session_id: str, file_ext: str) -> Tuple[str, str]:
     """(source_key, mp3_key) for a new upload.
 
     The original is stored as `<base>.original<ext>` and replaced by `<base>.mp3`
     once transcoded, so the two keys can never collide (an uploaded .mp3 would
     otherwise overwrite itself and then be deleted as the "original").
+
+    The uploaded file's name is not part of the key: keys appear in URLs and logs, and a
+    name can say who was seen for what. It lives on the row and in Content-Disposition.
+    (Keys from before Dec 2026 end in it.)
     """
     timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-    unique_id = str(uuid.uuid4())[:8]
-    base = f"audio/{session_id}/{timestamp}_{unique_id}_{original_name}"
+    base = f"audio/{session_id}/{timestamp}_{uuid.uuid4()}"
     return (
         s3_service.get_prefixed_key(f"{base}{ORIGINAL_KEY_MARKER}{file_ext}"),
         s3_service.get_prefixed_key(f"{base}.mp3"),
@@ -442,7 +445,7 @@ def _stopped(recording_id: int, duration: Optional[float], mp3_key: Optional[str
     return TranscriptionJobResult(transcribed_text="", duration=duration, mp3_key=mp3_key, stopped=True)
 
 
-def _log_job_error(error: Exception, user_id: str, session_id: str, recording_id: int, filename: str) -> None:
+def _log_job_error(error: Exception, user_id: str, session_id: str, recording_id: int) -> None:
     # Parity with the synchronous route this replaced: there, a job failure surfaced as a
     # 500 that the Sentry Starlette integration captured. A background job has no response,
     # so capture explicitly — otherwise an OpenAI/S3 outage failing every transcription
@@ -460,13 +463,13 @@ def _log_job_error(error: Exception, user_id: str, session_id: str, recording_id
             level="ERROR",
             user_id=user_id,
             session_id=session_id,
-            details={"filename": filename, "recording_id": recording_id},
+            details={"recording_id": recording_id},
         )
     except Exception:
         pass  # Don't let error logging crash the job
 
 
-def _log_unreadable_upload(error: Exception, user_id: str, session_id: str, recording_id: int, filename: str) -> None:
+def _log_unreadable_upload(error: Exception, user_id: str, session_id: str, recording_id: int) -> None:
     # Admin error log only — deliberately no Sentry capture. A file ffmpeg cannot
     # decode is the user's upload, not an outage, and one Sentry error per bad file
     # (each carrying a 500-char ffmpeg dump) buries the real failures.
@@ -479,7 +482,7 @@ def _log_unreadable_upload(error: Exception, user_id: str, session_id: str, reco
             level="WARNING",
             user_id=user_id,
             session_id=session_id,
-            details={"filename": filename, "recording_id": recording_id},
+            details={"recording_id": recording_id},
         )
     except Exception:
         pass
@@ -605,7 +608,7 @@ async def run_transcription_job(
                     # Handled failure: WARNING in the admin error log, no Sentry
                     # (the generic handler below would capture it like an outage).
                     logger.warning(f"Audio recording {recording_id}: {e}")
-                    _log_unreadable_upload(e, user_id, session_id, recording_id, original_filename)
+                    _log_unreadable_upload(e, user_id, session_id, recording_id)
                     raise TranscriptionJobError(TRANSCRIPTION_UNREADABLE_DETAIL, status_code=400) from e
             else:
                 mp3_temp_path = source_temp_path
@@ -638,7 +641,7 @@ async def run_transcription_job(
                         await s3_service.delete_file(mp3_key)
                     return _stopped(recording_id, duration_seconds, mp3_key)
                 await s3_service.delete_file(source_key)
-                logger.info(f"Audio recording {recording_id}: stored MP3 at {mp3_key}")
+                logger.info(f"Audio recording {recording_id}: stored MP3")
             else:
                 if update_processing_recording(recording_id, {"duration": duration_seconds}, job_id) == 0:
                     return _stopped(recording_id, duration_seconds, mp3_key)
@@ -735,7 +738,7 @@ async def run_transcription_job(
         raise
     except Exception as e:
         logger.error(f"Transcription job for audio recording {recording_id} errored: {e}", exc_info=True)
-        _log_job_error(e, user_id, session_id, recording_id, original_filename)
+        _log_job_error(e, user_id, session_id, recording_id)
         mark_transcription_failed(recording_id, job_id)
         raise TranscriptionJobError(TRANSCRIPTION_FAILED_DETAIL) from e
     finally:

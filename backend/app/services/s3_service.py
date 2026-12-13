@@ -4,6 +4,7 @@ from botocore.exceptions import ClientError
 from app.core.config import settings
 from typing import Optional
 import logging
+import re
 import asyncio
 import time
 from urllib.parse import quote
@@ -32,6 +33,19 @@ def _is_retryable_s3_error(error: ClientError) -> bool:
     """Check if an S3 error is retryable (transient)."""
     error_code = error.response.get('Error', {}).get('Code', '')
     return error_code in RETRYABLE_S3_ERROR_CODES
+
+
+# An object name the app generated. Recordings from before Dec 2026 end in the uploaded
+# file's name instead.
+_GENERATED_NAME = re.compile(
+    r"(?:\d{8}_\d{6}_)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.original)?\.[a-z0-9]{1,5}"
+)
+
+
+def loggable_key(key: str) -> str:
+    """The key for a log line, without an uploaded file's name."""
+    folder, _, name = (key or "").rpartition("/")
+    return key if _GENERATED_NAME.fullmatch(name) else f"{folder}/[redacted]"
 
 
 class S3Service:
@@ -269,7 +283,7 @@ class S3Service:
         """
         try:
             await asyncio.to_thread(self._put_object_sync, key, file_content, content_type, filename)
-            logger.info(f"Successfully uploaded file to S3: {key}")
+            logger.info(f"Successfully uploaded file to S3: {loggable_key(key)}")
             return True
         except ClientError as e:
             logger.error(f"Failed to upload file to S3: {e}")
@@ -281,7 +295,7 @@ class S3Service:
                     source="services.s3.upload_file",
                     error=e,
                     level="ERROR",
-                    details={"key": key, "content_type": content_type}
+                    details={"key": loggable_key(key), "content_type": content_type}
                 )
             except Exception:
                 pass  # Don't let error logging crash the app
@@ -302,7 +316,7 @@ class S3Service:
                     source="services.s3.download_file",
                     error=e,
                     level="ERROR",
-                    details={"key": key}
+                    details={"key": loggable_key(key)}
                 )
             except Exception:
                 pass  # Don't let error logging crash the app
@@ -318,7 +332,7 @@ class S3Service:
         """
         try:
             await asyncio.to_thread(self._upload_file_sync, path, key, content_type, filename)
-            logger.info(f"Successfully uploaded file to S3: {key}")
+            logger.info(f"Successfully uploaded file to S3: {loggable_key(key)}")
             return True
         except (ClientError, S3UploadFailedError) as e:
             logger.error(f"Failed to upload file to S3: {e}")
@@ -330,7 +344,7 @@ class S3Service:
                     source="services.s3.upload_file_from_path",
                     error=e,
                     level="ERROR",
-                    details={"key": key, "content_type": content_type}
+                    details={"key": loggable_key(key), "content_type": content_type}
                 )
             except Exception:
                 pass  # Don't let error logging crash the app
@@ -354,7 +368,7 @@ class S3Service:
                     source="services.s3.download_file_to_path",
                     error=e,
                     level="ERROR",
-                    details={"key": key}
+                    details={"key": loggable_key(key)}
                 )
             except Exception:
                 pass  # Don't let error logging crash the app
@@ -365,7 +379,7 @@ class S3Service:
         """Delete file from S3 bucket (runs in thread pool)"""
         try:
             await asyncio.to_thread(self._delete_object_sync, key)
-            logger.info(f"Successfully deleted file from S3: {key}")
+            logger.info(f"Successfully deleted file from S3: {loggable_key(key)}")
             return True
         except ClientError as e:
             logger.error(f"Failed to delete file from S3: {e}")
@@ -377,7 +391,7 @@ class S3Service:
                     source="services.s3.delete_file",
                     error=e,
                     level="WARNING",  # Deletion failures are often less critical
-                    details={"key": key}
+                    details={"key": loggable_key(key)}
                 )
             except Exception:
                 pass  # Don't let error logging crash the app
