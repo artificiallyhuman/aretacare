@@ -12,10 +12,15 @@ import {
 const isPrerender =
   typeof navigator !== 'undefined' && /HeadlessChrome/i.test(navigator.userAgent);
 
+// An S3 object's URL, from the host on. Object keys can end in an uploaded file's name.
+const S3_PATH = /(:\/\/[^/\s]*\.amazonaws\.com)\/.*$/i;
+
 // Host and path only: query strings and fragments can carry single-use tokens,
-// presigned-URL signatures and search terms.
+// presigned-URL signatures and search terms. Host only for S3.
 const stripQuery = (value) =>
-  typeof value === 'string' ? value.split('?')[0].split('#')[0] : value;
+  typeof value === 'string'
+    ? value.split('?')[0].split('#')[0].replace(S3_PATH, '$1/[redacted]')
+    : value;
 
 // Span attributes that hold a URL, or part of one.
 const URL_DATA_KEYS = ['http.url', 'url.full', 'url', 'http.target', 'url.path', 'server.address.url'];
