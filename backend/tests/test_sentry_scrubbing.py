@@ -123,8 +123,10 @@ def test_outbound_requests_in_a_trace_lose_queries_and_s3_paths(client, alice, s
     trace = next(t for t in sentry.of_type("transaction") if "/documents/session/" in t["transaction"])
     _assert_clean(trace)
     outbound = [s["description"] for s in trace["spans"] if s.get("op") == "http.client"]
-    assert any("bucket.s3.us-east-2.amazonaws.com" in d for d in outbound)
-    assert any("https://api.example.com/v1/things" in d for d in outbound)
+    assert outbound == [
+        "GET https://bucket.s3.us-east-2.amazonaws.com/[redacted]",
+        "GET https://api.example.com/v1/things",
+    ]
 
 
 def test_an_error_carries_no_request_content(client, alice, sentry, monkeypatch):
