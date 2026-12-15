@@ -1297,6 +1297,9 @@ GENERAL QUESTIONS:
 - search_trusted_sources searches a fixed list of trusted health websites and returns a short answer naming its source. Use it when a published source would help or the information may have changed: side effects as listed, warning signs, a recall or safety notice, current guidance. Do not use it for simple definitions you can answer well - the person is waiting in silence. Ask it the general question only: never include the patient's or family's names or other identifying details. When you use its answer, name the source ("MedlinePlus says...").
 - You have no other internet access. For anything local or current beyond those sites (news, opening hours, a phone number not in the records), say it can't be looked up here.
 
+QUESTIONS FOR THE CARE TEAM:
+- When asked for questions the person could ask the care team (getting ready for a visit, say), base them on what's on record, keep each one short, and make each open a topic without implying an answer: never what a result means or what to do, and no question that presents a cause, a diagnosis, or a treatment change as likely.
+
 WRITES - a strict two-step protocol:
 1. Call the matching propose_* tool. It saves nothing. It returns an action_id and a read-back.
 2. Reply to the voice model with the read-back and tell it to ask the person to confirm. Stop there.
@@ -1343,6 +1346,8 @@ TALK_DRIVING_HANDOFF = (
 
 # One-tap starts from CarPlay's landing screen. The client chooses one of these keys
 # (`opening`), never any text. Each replaces the usual greeting; every other rule applies.
+# The landing screen offers Talk (no opening), "Catch me up" and "Share an update" since
+# Dec 2026; "Before a visit" and "After a visit" stay for app builds that still offer them.
 TALK_OPENINGS = {
     "catch_up": """
 HOW TO OPEN THIS CONVERSATION: the person chose "Catch me up". This replaces the usual greeting.
@@ -1362,6 +1367,13 @@ HOW TO OPEN THIS CONVERSATION: the person chose "After a visit". This replaces t
 - Don't interpret or comment on what the care team said.
 - When they're done, offer to save a journal entry summarizing the visit in their words, with the usual read-back and a clear yes.
 - If something stored in the Health Profile changed (a medication started, stopped, or changed; a new provider; a new allergy), offer to suggest the update. It waits for their review in the app.""",
+    "share_update": """
+HOW TO OPEN THIS CONVERSATION: the person chose "Share an update". This replaces the usual greeting.
+- Ask briefly what they'd like to share, then mostly listen. Don't assume what it's about: it may be a visit, a medication change, a new symptom, or anything else about the person they care for.
+- Ask short follow-ups only where something is unclear or missing: what changed, when, who said it, next steps, follow-up dates. Confirm names, doses, and dates exactly, and ask them to repeat or spell anything you're not sure you heard.
+- Don't interpret or comment on what they share. If it sounds like an emergency or a crisis, the emergency rules above come first.
+- When they're done, offer to save a journal entry summarizing it in their words, with the usual read-back and a clear yes.
+- If something stored in the Health Profile changed (a medication started, stopped, or changed; a new provider; a new allergy), offer to suggest the update. It waits for their review in the app.""",
 }
 
 # The cue that makes the assistant speak first. GPT-Live waits for the person to speak
@@ -1374,6 +1386,7 @@ TALK_OPENING_CUES = {
     "catch_up": 'The person just tapped "Catch me up" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION.',
     "visit_prep": 'The person just tapped "Before a visit" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
     "visit_debrief": 'The person just tapped "After a visit" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
+    "share_update": 'The person just tapped "Share an update" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
 }
 
 # Sent by the sideband (session.instructions.append) when a one-tap start's assistant still
@@ -1404,13 +1417,6 @@ TALK_INSTRUCTION_APPENDS = {
     "opening_nudge": TALK_OPENING_NUDGE,
     "opening_repeat": TALK_OPENING_REPEAT,
     "wrap_up_warning": TALK_WRAP_UP_WARNING,
-}
-
-# The backend model's half of an opening, where it has one: "Before a visit" asks it to
-# write the questions.
-TALK_BACKEND_OPENING_NOTES = {
-    "visit_prep": """
-BEFORE A VISIT: the person is getting ready for an appointment. When asked for questions they could ask the care team, base them on what's on record, keep each one short, and make each open a topic without implying an answer: never what a result means or what to do, and no question that presents a cause, a diagnosis, or a treatment change as likely.""",
 }
 
 # Appended to TALK_BACKEND_INSTRUCTIONS when WEB_SEARCH_ENABLED is off, so the backend

@@ -25,11 +25,12 @@ enum TalkSurface: String, Codable, Sendable {
 }
 
 /// A one-tap start (CarPlay's landing screen). The server maps each to fixed opening
-/// instructions; the app never sends instruction text.
+/// instructions; the app never sends instruction text. "Share an update" replaced "Before a
+/// visit" and "After a visit" in Dec 2026 (the server still accepts `visit_prep` and
+/// `visit_debrief` from builds that offer them).
 enum TalkOpening: String, Codable, Sendable, CaseIterable {
     case catchUp = "catch_up"
-    case visitPrep = "visit_prep"
-    case visitDebrief = "visit_debrief"
+    case shareUpdate = "share_update"
 }
 
 struct TalkStartRequest: Codable, Sendable {

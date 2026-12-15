@@ -42,6 +42,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         coordinator = nil
     }
 
+    /// The screen switched between light and dark (a car's day and night).
+    func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
+        if #available(iOS 26.4, *) {
+            (coordinator as? CarPlayCoordinator)?.appearanceChanged(dark: contentStyle != .light)
+        }
+    }
+
     func sceneWillEnterForeground(_ scene: UIScene) {
         AuthManager.shared.recordActivity()
         if #available(iOS 26.4, *) {

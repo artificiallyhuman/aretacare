@@ -124,7 +124,7 @@ class TalkStartRequest(BaseModel):
     # Enums only: each selects fixed instruction text (ai_config), so nothing the client
     # sends becomes part of the model's rules. Older apps send neither.
     surface: Literal["app", "carplay"] = "app"
-    opening: Optional[Literal["catch_up", "visit_prep", "visit_debrief"]] = None
+    opening: Optional[Literal["catch_up", "visit_prep", "visit_debrief", "share_update"]] = None
 
 
 def _recording_name(user_timezone: Optional[str]) -> str:

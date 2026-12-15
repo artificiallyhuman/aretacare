@@ -1954,14 +1954,28 @@ def test_carplay_rules_fit_homeview_too():
         assert "in the car" not in cue
 
 
-def test_only_before_a_visit_gives_the_backend_its_question_rules(client, db, alice, talk_on):
+def test_every_call_gives_the_backend_its_question_rules(client, db, alice, talk_on):
+    # They used to come only with "Before a visit". The CarPlay screen no longer offers that
+    # start, so someone getting ready for a visit asks plain Talk, and the backend writes
+    # the questions under the same rules on every call.
     grant_talk_consent(db, alice)
-    assert start(client, alice, surface="carplay", opening="visit_prep").status_code == 201
-    assert start(client, _end_live_calls(db, alice), surface="carplay", opening="catch_up").status_code == 201
-    _voice, prep_backend = _voice_and_backend(talk_on[0])
-    _voice, catch_up_backend = _voice_and_backend(talk_on[1])
-    assert ai_config.TALK_BACKEND_OPENING_NOTES["visit_prep"] in prep_backend
-    assert ai_config.TALK_BACKEND_OPENING_NOTES["visit_prep"] not in catch_up_backend
+    assert start(client, alice).status_code == 201
+    assert start(client, _end_live_calls(db, alice), surface="carplay", opening="share_update").status_code == 201
+    assert start(client, _end_live_calls(db, alice), surface="carplay", opening="visit_prep").status_code == 201
+    rules = ai_config.TALK_BACKEND_INSTRUCTIONS.split("QUESTIONS FOR THE CARE TEAM:")[1].split("\n\n")[0]
+    assert "without implying an answer" in rules and "treatment change" in rules
+    for config in talk_on[:3]:
+        _voice, backend = _voice_and_backend(config)
+        assert rules in backend
+
+
+def test_share_an_update_assumes_no_visit_and_keeps_the_debrief_care():
+    text = ai_config.TALK_OPENINGS["share_update"]
+    assert "Don't assume what it's about" in text and "visit" in text
+    assert "Confirm names, doses, and dates exactly" in text
+    assert "Don't interpret or comment" in text and "emergency rules above come first" in text
+    assert "It waits for their review in the app." in text
+    assert '"Share an update"' in ai_config.TALK_OPENING_CUES["share_update"]
 
 
 def _end_live_calls(db, account):
@@ -2002,7 +2016,6 @@ def test_every_opening_the_api_accepts_has_its_text():
     literal = next(arg for arg in get_args(annotation) if get_origin(arg) is Literal)
     assert set(get_args(literal)) == set(ai_config.TALK_OPENINGS)
     assert set(ai_config.TALK_OPENING_CUES) == set(ai_config.TALK_OPENINGS)
-    assert set(ai_config.TALK_BACKEND_OPENING_NOTES) <= set(ai_config.TALK_OPENINGS)
 
 
 def test_status_tells_carplay_this_server_has_the_driving_rules(client, alice):
