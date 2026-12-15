@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Images for the CarPlay screens (in the car and on HomeView), drawn in code (no asset
-/// files): the landing screen's three starts and its care-session and people icons, the
+/// files): the landing screen's start, care-session and people icons, the
 /// voice screen's Mute and End buttons, its state animations, and (iOS 27) its backgrounds.
 /// Colors come from the app icon: navy, teal, sky blue and mint.
 ///
@@ -35,23 +35,14 @@ enum CarPlayImages {
     /// The care session and people rows before there's a care session to show.
     private static let placeholderColors = Gradient(top: UIColor(hex: 0xC3C8D0), bottom: UIColor(hex: 0x8E949E))
 
-    /// A start as a button above the list (`headerGridButtons`), at the size the list draws
-    /// them: a rounded square filling the button. CarPlay draws a rounded-square backing
-    /// behind each header button, the size of the image, and a round icon left its corners
-    /// showing (HomeView, Dec 14, 2026); a square with about the backing's corners covers it.
-    static func headerButton(_ symbol: String, primary: Bool, scale: CGFloat) -> UIImage {
-        let size = CPListTemplate.maximumGridButtonImageSize
-        return start(symbol, primary: primary, side: max(32, min(size.width, size.height)), scale: scale)
-    }
-
-    /// A start as a list row's icon, for a screen that shows fewer than three header buttons.
+    /// A start's row icon: a rounded square, like the icons in Settings, so the starts read as
+    /// actions apart from the round care-session and people icons below them. (As buttons
+    /// above the list they were rounded squares too: CarPlay draws a rounded-square backing
+    /// behind those, and round icons left its corners showing on HomeView, Dec 14, 2026.)
     static func startRowIcon(_ symbol: String, primary: Bool, scale: CGFloat) -> UIImage {
-        start(symbol, primary: primary, side: listSide, scale: scale)
-    }
-
-    private static func start(_ symbol: String, primary: Bool, side: CGFloat, scale: CGFloat) -> UIImage {
-        tile(symbol, colors: primary ? talkColors : shortcutColors, symbolColor: primary ? .white : shortcutSymbol,
-             cornerRadius: side * 0.11, side: side, scale: scale)
+        let side = listSide
+        return tile(symbol, colors: primary ? talkColors : shortcutColors, symbolColor: primary ? .white : shortcutSymbol,
+                    cornerRadius: side * 0.22, symbolInset: 0.2, side: side, scale: scale)
     }
 
     /// A care session's icon (its row on the landing screen, and the list of care sessions):
@@ -84,9 +75,11 @@ enum CarPlayImages {
     }
 
     /// A tile in `colors` filling a square canvas, with the symbol in `symbolColor`: round
-    /// when `cornerRadius` is nil, otherwise a rounded square.
+    /// when `cornerRadius` is nil, otherwise a rounded square. The symbol keeps `symbolInset`
+    /// of the side clear on each edge.
     private static func tile(_ symbol: String, colors: Gradient, symbolColor: UIColor = .white,
-                             cornerRadius: CGFloat? = nil, side: CGFloat, scale: CGFloat) -> UIImage {
+                             cornerRadius: CGFloat? = nil, symbolInset: CGFloat = 0.24,
+                             side: CGFloat, scale: CGFloat) -> UIImage {
         let canvas = CGSize(width: side, height: side)
         let rect = CGRect(origin: .zero, size: canvas)
         let image = renderer(canvas, scale: scale).image { context in
@@ -98,7 +91,7 @@ enum CarPlayImages {
             // A soft highlight on the upper half, for a little depth.
             fillRadial(cg, color: .white, alpha: 0.2, center: CGPoint(x: side * 0.35, y: side * 0.2), radius: side * 0.7)
             cg.restoreGState()
-            drawSymbol(symbol, color: symbolColor, in: rect.insetBy(dx: side * 0.24, dy: side * 0.24))
+            drawSymbol(symbol, color: symbolColor, in: rect.insetBy(dx: side * symbolInset, dy: side * symbolInset))
         }
         return image.withRenderingMode(.alwaysOriginal)
     }

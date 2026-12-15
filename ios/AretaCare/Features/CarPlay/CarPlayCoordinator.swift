@@ -5,20 +5,24 @@ import UIKit
 /// apps from the iPhone at home (conversational apps since HomeView 27.3, Dec 2026). Nothing
 /// tells an app which of the two it's on, so both get the same screens and rules.
 ///
-/// Landing screen (Rob's brief, Dec 14, 2026): a list titled AretaCare with three one-tap
-/// starts above it, Talk (bright teal), Catch me up and Share an update (deep teal), and two
-/// rows: the care session (its name and colored heart; opens the list of care sessions to
-/// switch to) and who can see it ("Shared with Sarah", "Shared with 3 people" or "Only you";
-/// opens the list of people). Two rows and two screens, like the name button and people
-/// icon before them: one screen holding both read oddly (Rob, Dec 14). It replaced a
-/// six-tile grid that held the care session and its people as tiles, which had replaced
-/// navigation-bar buttons that HomeView doesn't show. The starts are the list's header buttons; a screen that shows fewer than
-/// three of them (`CPListTemplate.maximumHeaderGridButtonCount`) gets them as the list's
-/// first rows instead. "Before a visit" and "After a visit" are gone from the screen: plain
-/// Talk prepares a visit (the backend's question rules apply on every call), and Share an
-/// update covers a visit and anything else. One layout for every screen: an app that isn't
-/// a navigation app can't measure the screen (its `carWindow` is only laid out for
-/// navigation apps).
+/// Landing screen (Rob's brief, Dec 14, 2026): a list titled AretaCare in two groups. First
+/// the three one-tap starts as rows, each with a square icon and a short line saying what it
+/// does: Talk (bright teal), Catch me up and Share an update (deep teal). Then the care
+/// session (its name and colored heart; opens the list of care sessions to switch to) and
+/// who can see it ("Shared with Sarah", "Shared with 3 people" or "Only you"; opens the list
+/// of people), each with a disclosure arrow. Two rows and two screens, like the name button
+/// and people icon before them: one screen holding both read oddly (Rob, Dec 14).
+///
+/// Rows, because they're what HomeView passes on. Buttons above the list
+/// (`headerGridButtons`) looked right there, but HomeView drops their taps: it tells
+/// CarPlay it supports none (`preferredListMaximumHeaderGridButtonCount` 0, in its
+/// `pebbleplayd` log, Dec 14, 2026), and CarPlay reads 0 as "not set" and reports 9, so the
+/// app can't tell. Before that: a six-tile grid with the care session and people as tiles,
+/// and before it navigation-bar buttons, which HomeView doesn't show. "Before a visit" and
+/// "After a visit" are gone from the screen: plain Talk prepares a visit (the backend's
+/// question rules apply on every call), and Share an update covers a visit and anything
+/// else. One layout for every screen: an app that isn't a navigation app can't measure the
+/// screen (its `carWindow` is only laid out for navigation apps).
 ///
 /// A start opens the voice screen and starts a Talk call. Apple's rules for the category
 /// (CarPlay Developer Guide, Oct 2026): voice first, no text or images in answers, at most
@@ -30,9 +34,8 @@ final class CarPlayCoordinator {
     private let interfaceController: CPInterfaceController
     private var sessionVM = SessionViewModel()
     private var landing: CPListTemplate?
-    /// The starts are the list's first rows, not header buttons: this screen shows fewer
-    /// than three header buttons. Decided when the landing screen is made.
-    private var startsAsRows = false
+    /// The three start rows, made once and reused when the care session rows change.
+    private var startItems: [CPListItem] = []
     /// The care session and people rows last shown, so an unchanged screen isn't sent again.
     private var shownRows: LandingRows?
     /// Hears when the system closes the voice screen itself (its navigation bar button).
@@ -236,19 +239,21 @@ final class CarPlayCoordinator {
     // MARK: - Landing screen
 
     private struct Start {
-        /// The second is shorter, for a narrow button.
-        let titles: [String]
+        let title: String
+        /// What it does, in a few words under the title.
+        let detail: String
         let symbol: String
-        /// Talk: the bright button. The shortcuts are deep teal, so Talk leads.
+        /// Talk: the bright icon. The shortcuts are deep teal, so Talk leads.
         let primary: Bool
         let opening: TalkOpening?
     }
 
     private static let starts = [
-        Start(titles: ["Talk"], symbol: "waveform", primary: true, opening: nil),
-        Start(titles: ["Catch me up", "Catch up"], symbol: "sun.horizon.fill", primary: false, opening: .catchUp),
-        Start(titles: ["Share an update", "Share update"], symbol: "square.and.pencil", primary: false,
-              opening: .shareUpdate),
+        Start(title: "Talk", detail: "Start a conversation", symbol: "waveform", primary: true, opening: nil),
+        Start(title: "Catch me up", detail: "Hear what's new", symbol: "sun.horizon.fill", primary: false,
+              opening: .catchUp),
+        Start(title: "Share an update", detail: "A visit, a medication, a symptom", symbol: "square.and.pencil",
+              primary: false, opening: .shareUpdate),
     ]
 
     /// What the two rows under the starts show.
@@ -272,12 +277,18 @@ final class CarPlayCoordinator {
 
     /// Built for what the screen shows at connect, so the first screen needs no reload.
     private func makeLanding() -> CPListTemplate {
-        startsAsRows = CPListTemplate.maximumHeaderGridButtonCount < Self.starts.count
+        startItems = Self.starts.map { start in
+            let item = CPListItem(text: start.title, detailText: start.detail, image: CarPlayImages.startRowIcon(
+                start.symbol, primary: start.primary, scale: carScale))
+            item.handler = { [weak self] _, completion in
+                self?.startCall(opening: start.opening)
+                completion()
+            }
+            return item
+        }
         let rows = landingRows()
         shownRows = rows
-        return CPListTemplate(title: "AretaCare", sections: sections(for: rows),
-                              assistantCellConfiguration: nil,
-                              headerGridButtons: startsAsRows ? nil : headerButtons())
+        return CPListTemplate(title: "AretaCare", sections: sections(for: rows))
     }
 
     private func landingRows() -> LandingRows {
@@ -315,38 +326,16 @@ final class CarPlayCoordinator {
         landing.updateSections(sections(for: rows))
     }
 
-    private func headerButtons() -> [CPGridButton] {
-        Self.starts.map { start in
-            let image = CarPlayImages.headerButton(start.symbol, primary: start.primary, scale: carScale)
-            return CPGridButton(titleVariants: start.titles, image: image) { [weak self] _ in
-                self?.startCall(opening: start.opening)
-            }
-        }
-    }
-
-    /// The care session and people rows, after the starts when they're rows.
+    /// The starts, then the care session and people rows. Two sections, so the gap between
+    /// them groups the starts apart from where you are.
     private func sections(for rows: LandingRows) -> [CPListSection] {
-        var sections: [CPListSection] = []
-        if startsAsRows {
-            let items = Self.starts.map { start -> CPListItem in
-                let item = CPListItem(text: start.titles[0], detailText: nil, image: CarPlayImages.startRowIcon(
-                    start.symbol, primary: start.primary, scale: carScale))
-                item.handler = { [weak self] _, completion in
-                    self?.startCall(opening: start.opening)
-                    completion()
-                }
-                return item
-            }
-            sections.append(CPListSection(items: items))
-        }
         let session = listItem(rows.session, image: rows.session.isEnabled
             ? CarPlayImages.sessionIcon(colorKey: rows.session.colorKey, scale: carScale)
             : CarPlayImages.placeholderIcon("heart.fill", scale: carScale)) { [weak self] in self?.showSessionList() }
         let people = listItem(rows.people, image: rows.people.isEnabled
             ? CarPlayImages.peopleIcon(scale: carScale)
             : CarPlayImages.placeholderIcon("person.2.fill", scale: carScale)) { [weak self] in self?.showPeople() }
-        sections.append(CPListSection(items: [session, people]))
-        return sections
+        return [CPListSection(items: startItems), CPListSection(items: [session, people])]
     }
 
     private func listItem(_ row: Row, image: UIImage, open: @escaping () -> Void) -> CPListItem {
