@@ -1926,7 +1926,7 @@ def test_tool_replies_in_the_car_never_send_the_driver_to_a_screen(client, db, a
         "new_value": {"dose": "20 mg"}, "reasoning": "Said the cardiologist doubled it.",
     })
     assert not is_error and "NOT changed" in text
-    assert "screen" not in text.lower() and "parked" in text
+    assert "screen" not in text.lower() and "later" in text and "parked" not in text
 
 
 
@@ -1938,6 +1938,20 @@ def test_driving_rules_keep_emergencies_and_read_backs_whole():
         assert "911" in text and "988" in text
         assert "every name, dose, and date" in text
     assert "never suggest texting" in voice.lower() and "never by text" in backend
+
+
+def test_carplay_rules_fit_homeview_too():
+    # HomeView shows the same CarPlay screen at home, and nothing tells the app which one a
+    # call comes from. The rules stay safe for a driver, but don't assume one: no "when
+    # you're parked", and pulling over only "if they're driving".
+    voice, backend = ai_config.TALK_DRIVING_INSTRUCTIONS, ai_config.TALK_BACKEND_DRIVING_NOTE
+    for text in (voice, backend, ai_config.TALK_DRIVING_HANDOFF):
+        assert "HomeView" in text and "parked" not in text
+    for text in (voice, backend):
+        assert "hands-free" in text and "if they're driving, after pulling over" in text
+        assert "in the app for later" in text
+    for cue in ai_config.TALK_OPENING_CUES.values():
+        assert "in the car" not in cue
 
 
 def test_only_before_a_visit_gives_the_backend_its_question_rules(client, db, alice, talk_on):
@@ -2033,11 +2047,11 @@ def test_profile_refusals_in_the_car_never_send_the_driver_to_a_screen(client, d
     _talk_id, token = live_call(db, alice, surface="carplay")
     cleared, is_error = call_tool(client, token, "suggest_profile_change", {
         "section": "additional_notes", "change_type": "delete", "reasoning": "Asked to clear it."})
-    assert is_error and "parked" in cleared and "screen" not in cleared.lower()
+    assert is_error and "later" in cleared and "screen" not in cleared.lower()
     too_many, is_error = call_tool(client, token, "suggest_profile_change", {
         "section": "medications", "change_type": "add", "new_value": {"name": "Aspirin"},
         "reasoning": "Started today."})
-    assert is_error and "parked" in too_many and "screen" not in too_many.lower()
+    assert is_error and "later" in too_many and "screen" not in too_many.lower()
 
 def test_an_evening_call_is_journaled_on_the_callers_date(db, alice, finalize_stubs):
     talk_id, _token = live_call(db, alice)

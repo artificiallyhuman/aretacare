@@ -1,28 +1,40 @@
 import CarPlay
 import UIKit
 
-/// Runs AretaCare on the CarPlay screen.
+/// Runs AretaCare on the CarPlay screen: in the car, and on HomeView, which shows CarPlay
+/// apps from the iPhone at home (conversational apps since HomeView 27.3, Dec 2026). Nothing
+/// tells an app which of the two it's on, so both get the same screens and rules.
 ///
-/// Landing screen: a grid of four one-tap starts (Talk, Catch me up, Before a visit, After a
-/// visit) as round colored tiles, under a navigation bar titled AretaCare with the care
-/// session's name on a rounded button (the list of care sessions) and, when it's shared, a
-/// people icon (who can see it).
-/// One layout for every car: an app that isn't a navigation app can't measure the car's
-/// screen (its `carWindow` is only laid out for navigation apps), and CarPlay centers a grid
-/// on any screen, where a list (or buttons pinned above one) left a tall screen's lower half
-/// empty in the Subaru. A start opens the voice screen and starts a Talk call. Apple's
-/// rules for the category (CarPlay Developer Guide, Oct 2026): voice first, no text or
-/// images in answers, at most three templates deep, the microphone only with the voice
-/// control template, and never a message telling the driver to pick up the phone.
+/// Landing screen: a grid of six tiles in two rows under the title AretaCare. Row 1 holds
+/// the app's own items as round tiles: the care session (its name and colored heart; opens
+/// the list of care sessions), who can see it ("With Sarah", or "Only you"; opens the list of
+/// people), and Talk. Row 2 holds the one-tap shortcuts as rounded squares: Catch me up,
+/// Before a visit, After a visit. Six tiles make two even rows of three on HomeView, which
+/// fills its grid three across, and in the car, where CarPlay balances a grid's rows
+/// (columns = ceil(items ÷ rows), CarPlayUI's `gridItemLayoutInRect:numberOfItems:`); only
+/// a screen wide enough for six columns shows them in one row, in the same order. The care
+/// session and people used to be navigation-bar buttons, which HomeView doesn't show.
+///
+/// One layout for every screen: an app that isn't a navigation app can't measure the screen
+/// (its `carWindow` is only laid out for navigation apps), and a list (or buttons pinned
+/// above one) left a tall screen's lower half empty in the Subaru. A start opens the voice
+/// screen and starts a Talk call. Apple's rules for the category (CarPlay Developer Guide,
+/// Oct 2026): voice first, no text or images in answers, at most three templates deep, the
+/// microphone only with the voice control template, and never a message telling the driver
+/// to pick up the phone.
 @available(iOS 26.4, *)
 @MainActor
 final class CarPlayCoordinator {
     private let interfaceController: CPInterfaceController
     private var sessionVM = SessionViewModel()
     private var landing: CPGridTemplate?
-    /// What the landing screen's navigation bar shows now (its title, and the care session's
-    /// name on the button), so an unchanged one isn't sent to the car again.
-    private var shownHeader: (title: String, sessionName: String?, isShared: Bool)?
+    /// Talk and the three shortcuts, made once. The care session and people tiles change
+    /// with what they show, and are made again when it does.
+    private var talkButton: CPGridButton?
+    private var shortcutButtons: [CPGridButton] = []
+    /// What the landing screen shows now, so an unchanged one isn't sent again (a new set of
+    /// grid buttons reloads the whole grid).
+    private var shownLanding: LandingState?
     /// Hears when the system closes the voice screen itself (its navigation bar button).
     private let templateEvents = TemplateEvents()
     private var callScreen: CarPlayCallScreen?
@@ -69,9 +81,10 @@ final class CarPlayCoordinator {
     /// weakly, and `TalkViewModel.current` lets go when the call ends.
     private static var callsAwaitingResult: [TalkViewModel] = []
 
-    /// The person turned AretaCare off for CarPlay (Settings → Use in CarPlay). Said in
-    /// "when you're parked" form, like the other things that need the phone.
-    static let turnedOffInCar = "AretaCare is turned off for CarPlay. You can turn it on in AretaCare's Settings when you're parked."
+    /// The person turned AretaCare off here (Settings → Use in CarPlay & HomeView). Said in
+    /// "later" form, like the other things that need the phone: it fits the car (where it
+    /// must never send the driver to the phone now) and HomeView at home alike.
+    static let turnedOffInCar = "AretaCare is turned off for CarPlay and HomeView. You can turn it back on later in AretaCare's Settings."
 
     init(interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
@@ -170,7 +183,7 @@ final class CarPlayCoordinator {
         }
     }
 
-    /// "Use in CarPlay" changed on the phone. Off: whatever is under way stops (a tap's
+    /// "Use in CarPlay & HomeView" changed on the phone. Off: whatever is under way stops (a tap's
     /// checks, a list, a call started here) and the care sessions held for this screen are
     /// dropped, so nothing that finishes late can show a name. A call started on the phone
     /// keeps its voice screen: its audio is already in the car, and Mute and End are all it
@@ -222,56 +235,69 @@ final class CarPlayCoordinator {
 
     // MARK: - Landing screen
 
-    /// The four one-tap starts as a grid: CarPlay sizes and centers a grid on any screen,
-    /// wide or tall, where a list's content sits at the top and leaves a tall screen's lower
-    /// half empty. Titles list a shorter variant for narrow buttons.
-    private func makeLanding() -> CPGridTemplate {
-        let buttons = Self.starts.map { start in
-            let image = CarPlayImages.startTile(start.symbol, colors: start.colors, scale: carScale)
-            return CPGridButton(titleVariants: start.titles, image: image) { [weak self] _ in
-                self?.startCall(opening: start.opening)
-            }
-        }
-        return CPGridTemplate(title: "AretaCare", gridButtons: buttons)
+    /// What the landing screen shows: its title, and what the care session and people tiles
+    /// carry (nil while there's no care session to show).
+    private struct LandingState: Equatable {
+        var title: String
+        var tiles: SessionTiles?
     }
 
-    private struct Start {
+    private struct SessionTiles: Equatable {
+        var name: String
+        var colorKey: String?
+        /// First names of everyone else who can see it, owner first.
+        var others: [String]
+    }
+
+    /// The grid: row 1 the care session, its people and Talk; row 2 the shortcuts. Built for
+    /// what the landing shows at connect, so the first screen needs no reload.
+    private func makeLanding() -> CPGridTemplate {
+        talkButton = CPGridButton(
+            titleVariants: ["Talk"],
+            image: CarPlayImages.itemTile("waveform", colors: CarPlayImages.talkColors, scale: carScale)
+        ) { [weak self] _ in self?.startCall(opening: nil) }
+        shortcutButtons = Self.shortcuts.map { shortcut in
+            let image = CarPlayImages.shortcutTile(shortcut.symbol, colors: shortcut.colors, scale: carScale)
+            return CPGridButton(titleVariants: shortcut.titles, image: image) { [weak self] _ in
+                self?.startCall(opening: shortcut.opening)
+            }
+        }
+        let state = landingState()
+        shownLanding = state
+        return CPGridTemplate(title: state.title, gridButtons: gridButtons(for: state.tiles))
+    }
+
+    /// One-tap starts that open the conversation a particular way. Titles list a shorter
+    /// variant for narrow buttons.
+    private struct Shortcut {
         let titles: [String]
         let symbol: String
         let colors: CarPlayImages.Gradient
-        let opening: TalkOpening?
+        let opening: TalkOpening
     }
 
-    private static let starts = [
-        Start(titles: ["Talk"], symbol: "waveform", colors: CarPlayImages.talkColors, opening: nil),
-        Start(titles: ["Catch me up", "Catch up"], symbol: "sun.horizon.fill",
-              colors: CarPlayImages.catchUpColors, opening: .catchUp),
-        Start(titles: ["Before a visit", "Before visit"], symbol: "list.clipboard.fill",
-              colors: CarPlayImages.visitPrepColors, opening: .visitPrep),
-        Start(titles: ["After a visit", "After visit"], symbol: "square.and.pencil",
-              colors: CarPlayImages.visitDebriefColors, opening: .visitDebrief),
+    private static let shortcuts = [
+        Shortcut(titles: ["Catch me up", "Catch up"], symbol: "sun.horizon.fill",
+                 colors: CarPlayImages.catchUpColors, opening: .catchUp),
+        Shortcut(titles: ["Before a visit", "Before visit"], symbol: "list.clipboard.fill",
+                 colors: CarPlayImages.visitPrepColors, opening: .visitPrep),
+        Shortcut(titles: ["After a visit", "After visit"], symbol: "square.and.pencil",
+                 colors: CarPlayImages.visitDebriefColors, opening: .visitDebrief),
     ]
 
-    /// The navigation bar: the title AretaCare, then the care session's name on a rounded
-    /// button that opens the list of care sessions, and for a shared care session a people
-    /// icon (CarPlay draws it like its other bar icons) that opens who can see it. A
-    /// "With Sarah" button was small and turned into a count with more people. The title
-    /// was "Care session" for a while, meant as the label for the name, but CarPlay draws the
-    /// title and the buttons apart, so the two didn't read as one (Rob, Nov 25, 2026). The
-    /// title is fixed and short, so a long care-session name can't push it out on a narrow
-    /// screen. Without a care session there are no buttons, and the title says what's
-    /// missing before anyone taps: "Not signed in" or "No care session"; AretaCare while
-    /// sign-in is still being restored or can't reach the server. A tap on a start then
-    /// says what to do.
-    private func updateLanding() {
-        guard let landing else { return }
+    /// The title is AretaCare. Without a care session it says what's missing before anyone
+    /// taps: "Not signed in" or "No care session" ("AretaCare is off" when turned off in
+    /// Settings); AretaCare while sign-in is still being restored or can't reach the server.
+    /// A tap on a start then says what to do. The title is fixed and short, so it fits any
+    /// screen; the care session's name is on its tile.
+    private func landingState() -> LandingState {
         let auth = AuthManager.shared
         let enabled = CarPlaySettings.isEnabled
         // Turned off: no care-session name or people, whatever finished loading.
         let session = auth.isAuthenticated && enabled ? sessionVM.currentSession : nil
         let title: String
         if !enabled {
-            title = "CarPlay is off"
+            title = "AretaCare is off"
         } else if session != nil || !hasLoadedOnce || auth.startupErrorMessage != nil {
             title = "AretaCare"
         } else if !auth.isAuthenticated {
@@ -281,27 +307,60 @@ final class CarPlayCoordinator {
         } else {
             title = "AretaCare"
         }
-        let header = (title: title, sessionName: session?.name,
-                      isShared: session.map { !otherPeople(in: $0).isEmpty } ?? false)
-        if let shownHeader, shownHeader == header { return }
-        shownHeader = header
-        if landing.title != header.title { landing.updateTitle(header.title) }
-        // CarPlay lays trailing buttons out from the outside in: the people icon goes at the
-        // edge, the name next to the title.
-        var buttons: [CPBarButton] = []
-        if header.isShared, let icon = UIImage(systemName: "person.2.fill") {
-            let button = CPBarButton(image: icon.withRenderingMode(.alwaysTemplate)) { [weak self] _ in
-                self?.showPeople()
-            }
-            button.buttonStyle = .rounded
-            buttons.append(button)
+        let tiles = session.map {
+            SessionTiles(name: $0.name, colorKey: $0.colorKey, others: otherPeople(in: $0))
         }
-        if let name = header.sessionName {
-            let button = CPBarButton(title: name) { [weak self] _ in self?.showSessionList() }
-            button.buttonStyle = .rounded
-            buttons.append(button)
+        return LandingState(title: title, tiles: tiles)
+    }
+
+    private func updateLanding() {
+        guard let landing else { return }
+        let state = landingState()
+        guard state != shownLanding else { return }
+        let previous = shownLanding
+        shownLanding = state
+        if landing.title != state.title { landing.updateTitle(state.title) }
+        // Only when the tiles change: new grid buttons reload the whole grid.
+        if previous?.tiles != state.tiles {
+            landing.updateGridButtons(gridButtons(for: state.tiles))
         }
-        landing.trailingNavigationBarButtons = buttons
+    }
+
+    /// Six tiles in every state: the grid keeps its shape while the care session loads.
+    private func gridButtons(for tiles: SessionTiles?) -> [CPGridButton] {
+        [sessionButton(tiles), peopleButton(tiles)] + [talkButton].compactMap { $0 } + shortcutButtons
+    }
+
+    /// The care session: its name and colored heart. Opens the list of care sessions.
+    /// Before there is one: "Care session", grey and disabled.
+    private func sessionButton(_ tiles: SessionTiles?) -> CPGridButton {
+        guard let tiles else {
+            return placeholderButton(title: "Care session", symbol: "heart.fill")
+        }
+        return CPGridButton(
+            titleVariants: [tiles.name],
+            image: CarPlayImages.sessionTile(colorKey: tiles.colorKey, scale: carScale)
+        ) { [weak self] _ in self?.showSessionList() }
+    }
+
+    /// Who can see the care session ("With Sarah", or "Only you"). Opens the list of people.
+    /// Before there's a care session: "Shared with", grey and disabled.
+    private func peopleButton(_ tiles: SessionTiles?) -> CPGridButton {
+        guard let tiles else {
+            return placeholderButton(title: "Shared with", symbol: "person.2.fill")
+        }
+        return CPGridButton(
+            titleVariants: Self.sharedWithVariants(tiles.others),
+            image: CarPlayImages.peopleTile(scale: carScale)
+        ) { [weak self] _ in self?.showPeople() }
+    }
+
+    private func placeholderButton(title: String, symbol: String) -> CPGridButton {
+        let button = CPGridButton(titleVariants: [title],
+                                  image: CarPlayImages.placeholderTile(symbol, scale: carScale),
+                                  handler: nil)
+        button.isEnabled = false
+        return button
     }
 
     // MARK: - Lists (template depth 2)
@@ -322,13 +381,25 @@ final class CarPlayCoordinator {
         guard !others.isEmpty else { return nil }
         let names = others.count == 1 ? others[0] : others.count == 2 ? "\(others[0]) & \(others[1])" : nil
         if let names, names.count <= 14 { return "With \(names)" }
-        return others.count == 1 ? "With 1 person" : "With \(others.count) people"
+        return peopleCount(others)
+    }
+
+    /// The people tile's title: names when they're short, with the count as the variant for
+    /// a narrow tile; "Only you" when nobody else can see it.
+    static func sharedWithVariants(_ others: [String]) -> [String] {
+        guard let text = sharedWithText(others) else { return ["Only you"] }
+        let count = peopleCount(others)
+        return text == count ? [text] : [text, count]
+    }
+
+    private static func peopleCount(_ others: [String]) -> String {
+        others.count == 1 ? "With 1 person" : "With \(others.count) people"
     }
 
     /// Some cars show only 12 rows and cut the rest from the end.
     private var rowLimit: Int { max(1, Int(CPListTemplate.maximumItemCount)) }
 
-    /// The care-session name button: every care session, the current one first and marked,
+    /// The care session tile: every care session, the current one first and marked,
     /// then the rest by latest activity, each saying who else can see it. Choosing one makes
     /// it current and goes back to the landing screen.
     private func showSessionList() {
@@ -355,7 +426,7 @@ final class CarPlayCoordinator {
         interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
     }
 
-    /// The people icon: everyone who can see the current care session, owner first, with
+    /// The people tile: everyone who can see the current care session, owner first, with
     /// the owner and you marked. Read-only: sharing is managed in the app.
     private func showPeople() {
         AuthManager.shared.recordActivity()
@@ -479,7 +550,7 @@ final class CarPlayCoordinator {
             return
         }
         guard CarPlaySettings.isEnabled else {
-            showAlert(Self.turnedOffInCar, shorter: "AretaCare is turned off for CarPlay.")
+            showAlert(Self.turnedOffInCar, shorter: "AretaCare is turned off here.")
             return
         }
         guard !isPreparing else { return }
@@ -715,7 +786,7 @@ final class CarPlayCoordinator {
     }
 
     /// A short message with OK. Wording rule: say what's wrong, never tell the driver to use
-    /// the phone. `shorter` is used where the car's screen has less room.
+    /// the phone. `shorter` is used where the screen has less room.
     private func showAlert(_ message: String, shorter: String? = nil) {
         guard isConnected else { return }
         weak var shownAlert: CPAlertTemplate?

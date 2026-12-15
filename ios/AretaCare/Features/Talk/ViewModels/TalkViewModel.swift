@@ -236,7 +236,7 @@ final class TalkViewModel {
             // Not `fail()`: its teardown resets the app-wide input mute, which would unmute
             // the call that's running.
             notice = Notice(title: "Talk Is Already On", message: other.surface == .carPlay
-                            ? "A Talk conversation is running in CarPlay."
+                            ? "A Talk conversation is running in CarPlay or on HomeView."
                             : "A Talk conversation is already running on your iPhone.")
             onExit?()
             return
@@ -810,12 +810,13 @@ final class TalkViewModel {
 
     // MARK: - Errors
 
-    /// Shown in the car when something needs the phone first (consent, the microphone
-    /// permission). Apple's CarPlay rules: say what's wrong, never tell the driver to pick
-    /// up the phone.
-    static let notSetUpInCar = "Talk isn't set up yet. You can set it up in AretaCare when you're parked."
-    static let signedOutInCar = "You're signed out. You can sign in to AretaCare when you're parked."
-    static let noCareSessionInCar = "There's no care session yet. You can create one in AretaCare when you're parked."
+    /// Shown on the CarPlay screen when something needs the phone first (consent, the
+    /// microphone permission). Apple's CarPlay rules: say what's wrong, never tell the driver
+    /// to pick up the phone. "Later" rather than "when you're parked": the same screen shows
+    /// on HomeView at home, and the app can't tell the two apart.
+    static let notSetUpInCar = "Talk isn't set up yet. You can set it up later in AretaCare."
+    static let signedOutInCar = "You're signed out. You can sign in to AretaCare later."
+    static let noCareSessionInCar = "There's no care session yet. You can create one later in AretaCare."
 
     private func message(for error: Error) -> String {
         guard surface == .carPlay else { return Self.message(for: error) }

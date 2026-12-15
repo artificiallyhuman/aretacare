@@ -2,9 +2,10 @@ import CarPlay
 import SwiftUI
 import UIKit
 
-/// Images for the CarPlay screens, drawn in code (no asset files): colored icon tiles for the
-/// landing screen, the voice screen's Mute and End buttons, its state animations, and (iOS 27)
-/// its backgrounds. Colors come from the app icon: navy, teal, sky blue and mint.
+/// Images for the CarPlay screens (in the car and on HomeView), drawn in code (no asset
+/// files): colored icon tiles for the landing screen, the voice screen's Mute and End
+/// buttons, its state animations, and (iOS 27) its backgrounds. Colors come from the app
+/// icon: navy, teal, sky blue and mint.
 ///
 /// CarPlay tints template images (plain SF Symbols) itself and shows the others as drawn, so
 /// everything colored here is marked `.alwaysOriginal`.
@@ -19,19 +20,54 @@ enum CarPlayImages {
         let bottom: UIColor
     }
 
-    /// The four one-tap starts, each its own color so they read apart at a glance.
+    /// Each tile its own color, so they read apart at a glance.
     static let talkColors = Gradient(top: UIColor(hex: 0x3FE0B4), bottom: UIColor(hex: 0x0E9CC4))
     static let catchUpColors = Gradient(top: UIColor(hex: 0xFFC65C), bottom: UIColor(hex: 0xF27A36))
     static let visitPrepColors = Gradient(top: UIColor(hex: 0x6CC6FF), bottom: UIColor(hex: 0x2D67DD))
     static let visitDebriefColors = Gradient(top: UIColor(hex: 0xB89CFF), bottom: UIColor(hex: 0x7446DB))
     /// A care session with no color of its own: the app icon's navy.
     private static let sessionColors = Gradient(top: UIColor(hex: 0x1C5D93), bottom: UIColor(hex: 0x0A355C))
+    /// Who can see the care session: a quiet slate, so the care session's own color leads.
+    private static let peopleColors = Gradient(top: UIColor(hex: 0x9AA8BE), bottom: UIColor(hex: 0x5A6A85))
+    /// The care session and people tiles before there's a care session to show.
+    private static let placeholderColors = Gradient(top: UIColor(hex: 0xC3C8D0), bottom: UIColor(hex: 0x8E949E))
 
-    /// A start's grid button: a round tile in the start's colors with a white symbol, at the
-    /// size the grid draws its buttons.
-    static func startTile(_ symbol: String, colors: Gradient, scale: CGFloat) -> UIImage {
-        let size = CPGridTemplate.maximumGridButtonImageSize
-        return tile(symbol, colors: colors, side: max(32, min(size.width, size.height)), scale: scale)
+    /// The landing grid has two rows that look different. The first holds the app's own
+    /// items, round: the care session, who can see it, and Talk. The second holds the
+    /// one-tap shortcuts, as rounded squares (the Shortcuts app's tile shape). Shape is
+    /// what sets them apart because it reads the same on HomeView's light screen and a car's
+    /// dark one; a tinted or outlined style depends on the background, and a light/dark image
+    /// pair doesn't survive the trip to CarPlay.
+    static func itemTile(_ symbol: String, colors: Gradient, scale: CGFloat) -> UIImage {
+        tile(symbol, colors: colors, side: gridSide, scale: scale)
+    }
+
+    /// A one-tap shortcut's grid button: a rounded square, drawn smaller than the round
+    /// tiles (a square at the same size looks heavier than a circle), centered in the space
+    /// the grid gives it. HomeView draws a plate behind every button, and an off-center
+    /// square would sit low in it.
+    static func shortcutTile(_ symbol: String, colors: Gradient, scale: CGFloat) -> UIImage {
+        let side = gridSide
+        let square = (side * 0.86).rounded()
+        let rect = CGRect(x: (side - square) / 2, y: (side - square) / 2, width: square, height: square)
+        return tile(symbol, colors: colors, canvas: CGSize(width: side, height: side), shape: rect,
+                    cornerRadius: square * 0.26, scale: scale)
+    }
+
+    /// The care session's grid button: a heart in its color.
+    static func sessionTile(colorKey: String?, scale: CGFloat) -> UIImage {
+        itemTile("heart.fill", colors: sessionGradient(colorKey: colorKey), scale: scale)
+    }
+
+    /// The grid button for who can see the care session.
+    static func peopleTile(scale: CGFloat) -> UIImage {
+        itemTile("person.2.fill", colors: peopleColors, scale: scale)
+    }
+
+    /// The care session or people tile while there's no care session to show (loading,
+    /// signed out, none yet, or turned off): grey, with no name.
+    static func placeholderTile(_ symbol: String, scale: CGFloat) -> UIImage {
+        itemTile(symbol, colors: placeholderColors, scale: scale)
     }
 
     /// A care session's icon in the list of care sessions, in its own color (the swatch the phone's
@@ -39,25 +75,46 @@ enum CarPlayImages {
     static func sessionIcon(colorKey: String?, scale: CGFloat) -> UIImage {
         let size = CPListItem.maximumImageSize
         let side = max(24, min(size.width, size.height))
-        if let swatch = SessionColors.color(forKey: colorKey)?.swatchDark {
-            let color = UIColor(swatch)
-            return tile("heart.fill", colors: Gradient(top: color.lighter(0.18), bottom: color), side: side, scale: scale)
-        }
-        return tile("heart.fill", colors: sessionColors, side: side, scale: scale)
+        return tile("heart.fill", colors: sessionGradient(colorKey: colorKey), side: side, scale: scale)
     }
 
+    private static func sessionGradient(colorKey: String?) -> Gradient {
+        guard let swatch = SessionColors.color(forKey: colorKey)?.swatchDark else { return sessionColors }
+        let color = UIColor(swatch)
+        return Gradient(top: color.lighter(0.18), bottom: color)
+    }
+
+    /// The size the grid draws its buttons.
+    private static var gridSide: CGFloat {
+        let size = CPGridTemplate.maximumGridButtonImageSize
+        return max(32, min(size.width, size.height))
+    }
+
+    /// A round tile filling a square canvas.
     private static func tile(_ symbol: String, colors: Gradient, side: CGFloat, scale: CGFloat) -> UIImage {
         let canvas = CGSize(width: side, height: side)
+        return tile(symbol, colors: colors, canvas: canvas, shape: CGRect(origin: .zero, size: canvas),
+                    cornerRadius: nil, scale: scale)
+    }
+
+    /// A tile in `colors` with a white symbol: round when `cornerRadius` is nil, otherwise a
+    /// rounded rectangle, drawn in `shape` on a transparent `canvas`.
+    private static func tile(_ symbol: String, colors: Gradient, canvas: CGSize, shape: CGRect,
+                             cornerRadius: CGFloat?, scale: CGFloat) -> UIImage {
         let image = renderer(canvas, scale: scale).image { context in
             let cg = context.cgContext
-            let circle = UIBezierPath(ovalIn: CGRect(origin: .zero, size: canvas))
+            let path = cornerRadius.map { UIBezierPath(roundedRect: shape, cornerRadius: $0) }
+                ?? UIBezierPath(ovalIn: shape)
             cg.saveGState()
-            circle.addClip()
-            fillLinear(cg, colors: [colors.top, colors.bottom], from: .zero, to: CGPoint(x: side, y: side))
+            path.addClip()
+            fillLinear(cg, colors: [colors.top, colors.bottom], from: shape.origin,
+                       to: CGPoint(x: shape.maxX, y: shape.maxY))
             // A soft highlight on the upper half, for a little depth.
-            fillRadial(cg, color: .white, alpha: 0.22, center: CGPoint(x: side * 0.35, y: side * 0.2), radius: side * 0.7)
+            fillRadial(cg, color: .white, alpha: 0.22,
+                       center: CGPoint(x: shape.minX + shape.width * 0.35, y: shape.minY + shape.height * 0.2),
+                       radius: shape.width * 0.7)
             cg.restoreGState()
-            drawSymbol(symbol, color: .white, in: CGRect(origin: .zero, size: canvas).insetBy(dx: side * 0.24, dy: side * 0.24))
+            drawSymbol(symbol, color: .white, in: shape.insetBy(dx: shape.width * 0.24, dy: shape.height * 0.24))
         }
         return image.withRenderingMode(.alwaysOriginal)
     }

@@ -124,7 +124,7 @@ AretaCare implements comprehensive security measures:
 - **Account Enumeration Prevention**: Registration returns identical responses for existing and new emails
 - **Sign Out Everywhere**: Users can end all active sign-ins (also removes registered push-notification devices)
 - **Biometric Re-Auth (iOS)**: Opt-in Face ID/Touch ID lock on foreground return after 5 min, including app relaunch after iOS terminates the backgrounded app (unknown states fail locked); passcode fallback; opaque lock screen hides health data
-- **CarPlay (iOS)**: Talk works in the car while the iPhone is locked, as Apple requires. The car's screen shows only fixed labels, care-session names and the names of the people a care session is shared with; answers are spoken, never shown. The Face ID lock covers only the iPhone's own screen, so **Use in CarPlay** (Settings → Security, on by default) turns AretaCare off in the car
+- **CarPlay and HomeView (iOS)**: Talk works in the car, and on Apple HomeView at home (which shows the same CarPlay screen), while the iPhone is locked, as Apple requires. The screen shows only fixed labels, care-session names and the names of the people a care session is shared with; answers are spoken, never shown. The Face ID lock covers only the iPhone's own screen, so **Use in CarPlay & HomeView** (Settings → Security, on by default) turns AretaCare off in the car and on HomeView
 
 ### Multi-Factor Authentication (MFA)
 - **Passkeys (WebAuthn)**: Phishing-resistant authentication using biometrics or hardware keys; maximum 10 per account; supported for MFA login on both web (WebAuthn API) and iOS (ASAuthorizationController with Face ID/Touch ID)

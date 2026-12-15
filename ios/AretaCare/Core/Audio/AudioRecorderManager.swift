@@ -26,8 +26,8 @@ final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
     static var startFailedMessage: String {
         if CarPlayConnection.shared.isConnected {
             return CarPlaySettings.isEnabled
-                ? "Recording isn't available while your iPhone is connected to CarPlay. You can use Talk on the car's screen."
-                : "Recording isn't available while your iPhone is connected to CarPlay."
+                ? "Recording isn't available while your iPhone is connected to CarPlay or HomeView. You can use Talk on that screen."
+                : "Recording isn't available while your iPhone is connected to CarPlay or HomeView."
         }
         if TalkViewModel.isCallInProgress || TalkViewModel.isUsingAudioSession {
             return "A Talk conversation is using the microphone. Try again when it ends."

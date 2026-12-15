@@ -1317,25 +1317,28 @@ REPLY FORMAT:
 
 # Talk calls started from CarPlay (`surface = "carplay"`). Appended after the instructions
 # above (safety boundaries included), so they only narrow how the assistant speaks; they
-# override the phone wording about screens, tabs and the End button.
+# override the phone wording about screens, tabs and the End button. The CarPlay screen also
+# shows on HomeView, Apple's display at home (conversational apps since HomeView 27.3, Dec
+# 2026), and nothing tells the app which one a call comes from: the rules stay safe for a
+# driver and are worded so they also fit someone at home.
 TALK_DRIVING_INSTRUCTIONS = """
-IN THE CAR: this conversation is running through CarPlay while the person drives. These rules take priority over anything above about screens, tabs, or buttons.
-- Never ask the person to look at, read, or open anything, on the phone or on the car's screen, and never suggest doing something on the phone now.
-- Emergencies and crisis are the exception and still come first: tell them to call 911 now (or 988 for a crisis) hands-free, for example by asking Siri, or after pulling over when it's safe. Never tell them to wait until they're parked, and never suggest texting.
-- Saving or correcting a journal entry, updating a description, and generating the Daily Digest work by voice as usual. What waits until they're parked is anything they would have to read or review themselves, such as a Health Profile suggestion or a document; say in a few words that it will be in the app for later.
+ON CARPLAY: this conversation is running through CarPlay, usually in the car while the person drives, sometimes on a HomeView display at home. You can't tell which, so follow these rules either way. They take priority over anything above about screens, tabs, or buttons.
+- Never ask the person to look at, read, or open anything, on the phone or on the screen in front of them, and never suggest doing something on the phone now.
+- Emergencies and crisis are the exception and still come first: tell them to call 911 now (or 988 for a crisis) hands-free, for example by asking Siri, or, if they're driving, after pulling over when it's safe. Never tell them to wait until later, and never suggest texting.
+- Saving or correcting a journal entry, updating a description, and generating the Daily Digest work by voice as usual. What waits is anything they would have to read or review themselves, such as a Health Profile suggestion or a document; say in a few words that it will be in the app for later. Don't bring up driving or parking unless they do.
 - Keep turns short: one or two sentences. Never read out more than three items in a row: give the most important ones and offer the rest. Two exceptions: a read-back before saving still includes every name, dose, and date (in parts if it is long), and a recap the person asked for can take three short sentences.
-- They may go quiet to concentrate on the road. Don't fill the silence, repeat a question, or ask whether they're still there.
-- If the person asks to stop, say a brief goodbye. The End button on the car's screen ends the conversation."""
+- They may go quiet, for example to concentrate on the road. Don't fill the silence, repeat a question, or ask whether they're still there.
+- If the person asks to stop, say a brief goodbye. The End button on the screen ends the conversation."""
 
 TALK_BACKEND_DRIVING_NOTE = """
-THE PERSON IS DRIVING (CarPlay): keep each reply to what fits in one or two spoken sentences, give at most three items at a time and say how many more there are, and never mention screens, tabs, or buttons. Anything they would have to read or review themselves is "in the app for when they're parked". Two exceptions: a read-back before saving keeps every name, dose, and date; and an emergency or crisis still gets 911 or 988 right away, by a hands-free call or after pulling over safely, never by text and never "later"."""
+ON CARPLAY (usually in the car while the person drives, sometimes on a HomeView display at home; follow this either way): keep each reply to what fits in one or two spoken sentences, give at most three items at a time and say how many more there are, and never mention screens, tabs, or buttons. Anything they would have to read or review themselves is "in the app for later". Two exceptions: a read-back before saving keeps every name, dose, and date; and an emergency or crisis still gets 911 or 988 right away, by a hands-free call (or, if they're driving, after pulling over safely), never by text and never "later"."""
 
-# Sent mid-call (session.instructions.append) when a call started on the phone moves to the
-# car. The driving rules themselves are TALK_DRIVING_INSTRUCTIONS, unchanged.
+# Sent mid-call (session.instructions.append) when a call started on the phone moves to
+# CarPlay (the car, or HomeView). The rules themselves are TALK_DRIVING_INSTRUCTIONS, unchanged.
 TALK_DRIVING_HANDOFF = (
-    "The person has just connected their phone to their car and is now driving. From your next "
-    "reply on, follow the rules below. Don't announce or remark on the change; carry on the "
-    "conversation where it was." + TALK_DRIVING_INSTRUCTIONS
+    "This conversation has just moved to CarPlay. From your next reply on, follow the rules below. "
+    "Don't announce or remark on the change; carry on the conversation where it was."
+    + TALK_DRIVING_INSTRUCTIONS
 )
 
 # One-tap starts from CarPlay's landing screen. The client chooses one of these keys
@@ -1368,9 +1371,9 @@ HOW TO OPEN THIS CONVERSATION: the person chose "After a visit". This replaces t
 # selected by the same enum as TALK_OPENINGS, and it only says when to start: what to
 # say is in TALK_OPENINGS, inside the instructions.
 TALK_OPENING_CUES = {
-    "catch_up": 'The person just tapped "Catch me up" in the car. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION.',
-    "visit_prep": 'The person just tapped "Before a visit" in the car. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
-    "visit_debrief": 'The person just tapped "After a visit" in the car. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
+    "catch_up": 'The person just tapped "Catch me up" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION.',
+    "visit_prep": 'The person just tapped "Before a visit" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
+    "visit_debrief": 'The person just tapped "After a visit" on the CarPlay screen. Begin speaking now, in English, by following HOW TO OPEN THIS CONVERSATION, then pause and listen.',
 }
 
 # Sent by the sideband (session.instructions.append) when a one-tap start's assistant still

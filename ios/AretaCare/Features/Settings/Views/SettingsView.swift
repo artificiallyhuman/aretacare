@@ -6,7 +6,7 @@ struct SettingsView: View {
 
     @Environment(\.openURL) private var openURL
     @AppStorage("biometricLockEnabled") private var biometricLockEnabled = false
-    /// "Use in CarPlay" (`CarPlaySettings`): this iPhone's setting, kept through sign-out.
+    /// "Use in CarPlay & HomeView" (`CarPlaySettings`): this iPhone's setting, kept through sign-out.
     @AppStorage(CarPlaySettings.enabledKey) private var carPlayEnabled = true
     @State private var showChangeName = false
     @State private var showChangeEmail = false
@@ -188,10 +188,12 @@ struct SettingsView: View {
             }
 
             // The CarPlay app exists from iOS 26.4 (the voice-based conversational category).
+            // HomeView shows the same CarPlay screen (from 27.3), and nothing tells the app
+            // which one it's on, so one switch covers both.
             if #available(iOS 26.4, *) {
                 Toggle(isOn: $carPlayEnabled) {
                     CaptionedToggleLabel(
-                        title: "Use in CarPlay",
+                        title: "Use in CarPlay & HomeView",
                         systemImage: "car",
                         caption: carPlayCaption
                     )
@@ -230,16 +232,17 @@ struct SettingsView: View {
     }
 
     /// CarPlay works while the phone is locked, and AretaCare's own Face ID lock covers only
-    /// the phone's screen, so the caption says who can use it in the car.
+    /// the phone's screen, so the caption says who can use it: anyone in the car, or in the
+    /// room with HomeView, a display shared by the household.
     private var carPlayCaption: String {
-        guard carPlayEnabled else { return "The car's screen says AretaCare is turned off." }
+        guard carPlayEnabled else { return "CarPlay and HomeView say AretaCare is turned off." }
         let appLock: String
         switch BiometricManager.shared.biometricType {
         case .faceID: appLock = " or AretaCare's Face ID lock is on"
         case .touchID: appLock = " or AretaCare's Touch ID lock is on"
         case .none: appLock = ""
         }
-        return "Anyone in the car can talk with AretaCare about your care sessions, even while your iPhone is locked\(appLock)."
+        return "Anyone in the car, or in the room with HomeView, can see the care session's name and who it's shared with, and talk with AretaCare about your care sessions, even while your iPhone is locked\(appLock)."
     }
 
     private var biometricLockLabel: String {

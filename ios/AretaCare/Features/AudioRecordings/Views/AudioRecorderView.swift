@@ -39,7 +39,7 @@ struct AudioRecorderView: View {
                     .accessibilityLabel("Recording time: \(recorder.formattedDuration)")
 
                 if recorder.isPausedForCarPlay {
-                    Text("Paused while your iPhone is connected to CarPlay.")
+                    Text("Paused while your iPhone is connected to CarPlay or HomeView.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

@@ -1,10 +1,11 @@
 import CarPlay
 import UIKit
 
-/// The CarPlay screen (Info.plist: `CPTemplateApplicationSceneSessionRoleApplication`).
-/// AretaCare is a CarPlay voice-based conversational app: the car's screen offers Talk and
-/// its one-tap starts, and every answer is spoken. No health information is ever shown: the
-/// only text is fixed labels and care-session names.
+/// The CarPlay screen (Info.plist: `CPTemplateApplicationSceneSessionRoleApplication`), in a
+/// car or on HomeView, which shows CarPlay apps at home (this category since HomeView 27.3).
+/// AretaCare is a CarPlay voice-based conversational app: the screen offers Talk and its
+/// one-tap starts, and every answer is spoken. No health information is ever shown: the only
+/// text is fixed labels, care-session names and the names of the people they're shared with.
 ///
 /// iOS may launch the app for this scene alone, with the phone locked and no phone window,
 /// so the coordinator starts the app itself (`AppBootstrap`).

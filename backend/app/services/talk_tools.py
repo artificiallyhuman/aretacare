@@ -79,8 +79,9 @@ class ToolContext:
     # The caller's local date: the default for a proposed entry or digest. The server's
     # own date is UTC, which in a US evening is already tomorrow.
     user_today: Optional[date] = None
-    # TalkSurface value. "carplay": the person is driving, so replies that would send them
-    # to a screen say it will be in the app for later instead.
+    # TalkSurface value. "carplay": the person is probably driving (or at home on HomeView,
+    # which shows the same CarPlay screen), so replies that would send them to a screen say
+    # it will be in the app for later instead.
     surface: str = "app"
 
     @property
@@ -628,7 +629,7 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
         if change_type == "delete":
             if ctx.driving:
                 raise ToolError(f"Clearing {section} can't be done by voice. Tell the person they can "
-                                "do it in the Health Profile when they're parked.")
+                                "do it in the Health Profile later.")
             raise ToolError(f"To clear {section}, the person should edit it in the Health Profile screen.")
         if not isinstance(new_value, str) or not new_value.strip():
             raise ToolError(f"'new_value' must be the new text for {section}.")
@@ -682,7 +683,7 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
     # doesn't, and the model is told which listed one it sits beside. The same caregiver was
     # suggested twice and accepted twice (Nov 27, 2026).
     pending = list(profile.pending_changes or [])
-    where = "in the app for when they're parked." if ctx.driving else "in the Health Profile screen."
+    where = "in the app for later." if ctx.driving else "in the Health Profile screen."
     screened = ProfileService.screen_suggestion(data, pending, change)
     def safe_id(item: Optional[Dict]) -> Optional[str]:
         item_id = (item or {}).get("id")
@@ -734,7 +735,7 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
     elif len(pending) >= MAX_PENDING_PROFILE_CHANGES:
         raise ToolError(
             "There are already many Health Profile suggestions waiting for review. "
-            + ("Tell the person to review them in the app when they're parked, before adding more."
+            + ("Tell the person to review them in the app later, before adding more."
                if ctx.driving else "Ask the person to review them in the Health Profile screen first.")
         )
     pending.append(change)
@@ -744,7 +745,7 @@ async def _suggest_profile_change(ctx: ToolContext, args: dict) -> str:
     if ctx.driving:
         return (
             note + "Suggestion added. It has NOT changed the Health Profile: tell the person it is waiting "
-            "in the app for them to accept or reject when they're parked."
+            "in the app for them to accept or reject later."
         )
     return (
         note + "Suggestion added. It has NOT changed the Health Profile: tell the person it is waiting "
