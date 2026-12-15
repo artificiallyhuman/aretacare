@@ -52,6 +52,11 @@ final class CarPlayCoordinator {
     /// so they give up after `prepareTimeoutSeconds` and say so, rather than leave the
     /// landing screen ignoring taps.
     private var preparing: UUID?
+    /// The tapped start row's completion: CarPlay shows a spinner on the row until it's
+    /// called. Called once, when the checks end (`endPreparing`): the voice screen is up, an
+    /// alert says why not, or the checks were cancelled. Calling it at once left the row
+    /// looking idle for up to `prepareTimeoutSeconds` while further taps were ignored.
+    private var rowDone: (() -> Void)?
     private static let prepareTimeoutSeconds: Double = 15
     private var isPreparing: Bool { preparing != nil }
     private var isLoadingSessions = false
@@ -174,7 +179,7 @@ final class CarPlayCoordinator {
         // below lets that request finish, and its late response ends the call by its id.
         if isPreparing { startTask?.cancel() }
         startTask = nil
-        preparing = nil
+        endPreparing()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         templateEvents.didDisappear = nil
@@ -186,16 +191,19 @@ final class CarPlayCoordinator {
         }
     }
 
-    /// "Use in CarPlay & HomeView" changed on the phone. Off: whatever is under way stops (a tap's
-    /// checks, a list, a call started here) and the care sessions held for this screen are
-    /// dropped, so nothing that finishes late can show a name. A call started on the phone
-    /// keeps its voice screen: its audio is already in the car, and Mute and End are all it
-    /// shows. On: the landing screen loads again.
+    /// "Use in CarPlay & HomeView" changed on the phone. Off: whatever is under way stops (a
+    /// tap's checks, a list, a call started here) and the care sessions held for this screen
+    /// are dropped, so nothing that finishes late can show a name. A call started on the
+    /// phone keeps a voice screen with End only: in a car its audio has moved there and the
+    /// driver needs a way to end it, but nobody at a household screen should be able to unmute
+    /// someone's call (review, Dec 14, 2026). On: the landing screen loads again, and a phone
+    /// call's screen gets its Mute back.
     private func carPlaySettingChanged() {
         guard isConnected else { return }
         if CarPlaySettings.isEnabled {
             updateLanding()
             Task { await loadSessions() }
+            showLiveCallIfAny()  // a phone call's screen gets its Mute back
             return
         }
         // Only a tap's checks are cancelled, as in `disconnect()`: once the call has begun,
@@ -204,12 +212,14 @@ final class CarPlayCoordinator {
         // call). Ending it below lets that request finish; its late response ends the call.
         if isPreparing { startTask?.cancel() }
         startTask = nil
-        preparing = nil
+        endPreparing()
         replaceSessions()
         updateLanding()
         interfaceController.popToRootTemplate(animated: false) { _, _ in }
         if let live = TalkViewModel.current, live.surface == .carPlay, live.isActive {
             Task { await live.end() }
+        } else {
+            showLiveCallIfAny()  // a phone call's screen, rebuilt with End only
         }
     }
 
@@ -267,6 +277,10 @@ final class CarPlayCoordinator {
         var isEnabled = false
         /// The care session's heart color (nil: navy).
         var colorKey: String?
+        /// The care session shown, and the accounts that can see it (owner and
+        /// collaborators, sorted): what a start checks against the server (`prepareAndStart`).
+        var sessionId: String?
+        var audience: [String] = []
     }
 
     /// Built for what the screen shows at connect, so the first screen needs no reload.
@@ -275,8 +289,8 @@ final class CarPlayCoordinator {
             let item = CPListItem(text: start.title, detailText: start.detail, image: CarPlayImages.startRowIcon(
                 start.symbol, primary: start.primary, scale: carScale))
             item.handler = { [weak self] _, completion in
-                self?.startCall(opening: start.opening)
-                completion()
+                guard let self else { return completion() }
+                self.startCall(opening: start.opening, done: completion)
             }
             return item
         }
@@ -285,13 +299,19 @@ final class CarPlayCoordinator {
         return CPListTemplate(title: "AretaCare", sections: sections(for: row))
     }
 
+    /// Everyone who can see a care session, by account (first names can repeat).
+    private static func audience(of session: SessionResponse) -> [String] {
+        Set([session.ownerId] + session.collaborators.map(\.userId)).sorted()
+    }
+
     private func sessionRow() -> Row {
         let auth = AuthManager.shared
         // Turned off: no care-session name or people, whatever finished loading.
         guard CarPlaySettings.isEnabled else { return Row(text: "AretaCare is off") }
         if auth.isAuthenticated, let session = sessionVM.currentSession {
             return Row(text: session.name, detail: Self.sharedWithLine(otherPeople(in: session)),
-                       isEnabled: true, colorKey: session.colorKey)
+                       isEnabled: true, colorKey: session.colorKey, sessionId: session.id,
+                       audience: Self.audience(of: session))
         }
         if !hasLoadedOnce || (auth.isAuthenticated && isLoadingSessions) { return Row(text: "Loading…") }
         if auth.startupErrorMessage != nil { return Row(text: "Can't connect right now") }
@@ -476,35 +496,51 @@ final class CarPlayCoordinator {
 
     // MARK: - Calls
 
-    private func startCall(opening: TalkOpening?) {
-        AuthManager.shared.recordActivity()
+    /// `done` ends the tapped row's spinner: at once when nothing is started, otherwise when
+    /// the checks end. A tap while turned off doesn't count as activity for the idle sign-out.
+    private func startCall(opening: TalkOpening?, done: @escaping () -> Void = {}) {
         if let live = TalkViewModel.current, live.isActive {
+            if CarPlaySettings.isEnabled { AuthManager.shared.recordActivity() }
             showCallScreen(for: live)
-            return
+            return done()
         }
         guard CarPlaySettings.isEnabled else {
             showAlert(Self.turnedOffInCar, shorter: "AretaCare is turned off here.")
-            return
+            return done()
         }
-        guard !isPreparing else { return }
+        AuthManager.shared.recordActivity()
+        guard !isPreparing else { return done() }
         let token = UUID()
         preparing = token
+        rowDone = done
+        // What the care session row showed when the start was tapped: the call checks it.
+        let seen = shownRow
         startTask = Task { [weak self] in
-            await self?.prepareAndStart(opening: opening, token: token)
+            await self?.prepareAndStart(opening: opening, seen: seen, token: token)
         }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.prepareTimeoutSeconds))
             guard let self, self.preparing == token else { return }
             self.startTask?.cancel()  // every await in the checks is followed by a cancel check
-            self.preparing = nil
+            self.endPreparing()
             // A call started on the phone meanwhile has its voice screen up; don't cover it.
             guard !TalkViewModel.isCallInProgress else { return }
             self.showAlert("AretaCare can't connect right now. Try again in a moment.")
         }
     }
 
-    private func prepareAndStart(opening: TalkOpening?, token: UUID) async {
-        defer { if preparing == token { preparing = nil } }
+    /// The checks before a call are over (the call began, or they failed, timed out or were
+    /// cancelled): taps start calls again and the tapped row stops its spinner. Safe to call
+    /// more than once.
+    private func endPreparing() {
+        preparing = nil
+        let done = rowDone
+        rowDone = nil
+        done?()
+    }
+
+    private func prepareAndStart(opening: TalkOpening?, seen: Row?, token: UUID) async {
+        defer { if preparing == token { endPreparing() } }
         guard NetworkMonitor.shared.isConnected else {
             showAlert("Talk needs an internet connection.")
             return
@@ -530,15 +566,30 @@ final class CarPlayCoordinator {
             showAlert(TalkViewModel.notSetUpInCar)
             return
         }
-        if sessionVM.currentSession == nil {
-            await sessionVM.fetchSessions()
-            guard isConnected, !Task.isCancelled, CarPlaySettings.isEnabled else { return }
-            updateLanding()
+        // Which care session, and who can see it, as the server has them now, not as the row
+        // showed them: a call's recording and journal entries go to everyone in the care
+        // session, and sharing can change on the web or the phone while this screen sits
+        // there (review, Dec 14, 2026). One list request, compared by account. If it can't
+        // be checked, nothing starts.
+        let vm = sessionVM
+        await vm.fetchSessions()
+        guard isConnected, !Task.isCancelled, CarPlaySettings.isEnabled, vm === sessionVM else { return }
+        updateLanding()
+        guard vm.errorMessage == nil else {
+            showAlert("AretaCare couldn't load your care sessions. Try again in a moment.")
+            return
         }
-        guard let sessionId = sessionVM.currentSession?.id else {
-            showAlert(sessionVM.errorMessage == nil
-                      ? TalkViewModel.noCareSessionInCar
-                      : "AretaCare couldn't load your care sessions. Try again in a moment.")
+        guard let sessionId = vm.currentSession?.id else {
+            showAlert(TalkViewModel.noCareSessionInCar)
+            return
+        }
+        // The person tapped with the row as it was. If the care session or its people
+        // changed (including a care session they lost, which the list replaces with another),
+        // the row now shows the new ones and the call waits for another tap.
+        let now = sessionRow()
+        if now.sessionId != seen?.sessionId || now.audience != seen?.audience {
+            showAlert(Self.changedMessage(now, sameSession: now.sessionId == seen?.sessionId),
+                      shorter: "Tap again to start.")
             return
         }
         // A call started on the phone during the checks above: show that one instead.
@@ -553,8 +604,16 @@ final class CarPlayCoordinator {
         showCallScreen(for: talk)
         // `begin` claims `TalkViewModel.current` before its first await, so a tap from here on
         // shows this call's voice screen instead of starting another.
-        if preparing == token { preparing = nil }
+        if preparing == token { endPreparing() }
         await talk.begin(sessionId: sessionId, opening: opening)
+    }
+
+    /// What a start says when the care session row changed before the call could start.
+    private static func changedMessage(_ row: Row, sameSession: Bool) -> String {
+        let line = (row.detail ?? "").prefix(1).lowercased() + (row.detail ?? "").dropFirst()
+        return sameSession
+            ? "Sharing for \(row.text) has changed: \(line). Tap again to start."
+            : "Talk will use \(row.text), \(line). Tap again to start."
     }
 
     /// A call is live (started here, or on the phone): show the voice screen for it, so the
@@ -567,14 +626,17 @@ final class CarPlayCoordinator {
     private func showCallScreen(for talk: TalkViewModel) {
         // A call started on the phone is now the driver's: the server adds its driving rules.
         talk.moveToCar()
-        if let callScreen, callScreen.talk === talk {
+        // Turned off: End only (see `carPlaySettingChanged`). A screen built the other way is
+        // replaced; its states and buttons are fixed when it's made.
+        let endOnly = !CarPlaySettings.isEnabled
+        if let callScreen, callScreen.talk === talk, callScreen.endOnly == endOnly {
             setModal(callScreen.template)  // already built; make sure it's the one up
             return
         }
         callScreen?.detach()
         let traits = interfaceController.carTraitCollection
-        let screen = CarPlayCallScreen(talk: talk, scale: traits.displayScale, style: traits.userInterfaceStyle) {
-            [weak self] screen, notice in
+        let screen = CarPlayCallScreen(talk: talk, scale: traits.displayScale, style: traits.userInterfaceStyle,
+                                       endOnly: endOnly) { [weak self] screen, notice in
             self?.callScreenClosed(screen, notice: notice)
         }
         callScreen = screen
@@ -598,7 +660,7 @@ final class CarPlayCoordinator {
         // would lose a call the server had already created (see `disconnect()`).
         if isPreparing { startTask?.cancel() }
         startTask = nil
-        preparing = nil
+        endPreparing()
         for talk in Self.callsAwaitingResult { talk.cancelResultPolling() }
         Self.callsAwaitingResult = []
         replaceSessions()

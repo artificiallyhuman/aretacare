@@ -1274,6 +1274,7 @@ WHAT TO RECORD:
 WHAT NOT TO RECORD:
 - Facts the assistant read back from the records. Never create an entry whose substance comes only from "AretaCare:" lines.
 - Anything already in the recent journal shown to you, including entries the person saved by voice during this same conversation. Do not duplicate them.
+- Anything the person chose not to keep. If the assistant offered to save something to the journal and the person declined (said no, or asked not to save it or to forget it), create no entry about it: their answer applies to these entries too. Other things they said in the conversation are recorded as usual.
 - Greetings, small talk, how the app works, and the assistant's reminders to consult the care team.
 - If nothing substantive was said (a greeting, a test, an abandoned call), set should_create to false with an empty list.
 

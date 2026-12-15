@@ -1969,6 +1969,16 @@ def test_every_call_gives_the_backend_its_question_rules(client, db, alice, talk
         assert rules in backend
 
 
+def test_the_call_journal_keeps_out_what_the_person_declined_to_save():
+    # "Share an update" ends by offering to save a journal entry. The journal written from the
+    # call's transcript afterwards (recording and transcript-only saves alike) used to have no
+    # rule for a "no", so the update could be saved anyway after the person declined.
+    prompt = ai_config.TALK_JOURNAL_SYNTHESIS_PROMPT
+    not_record = prompt.split("WHAT NOT TO RECORD:")[1].split("\n\n")[0]
+    assert "declined" in not_record and "create no entry about it" in not_record
+    assert "Other things they said in the conversation are recorded as usual." in not_record
+
+
 def test_share_an_update_assumes_no_visit_and_keeps_the_debrief_care():
     text = ai_config.TALK_OPENINGS["share_update"]
     assert "Don't assume what it's about" in text and "visit" in text
