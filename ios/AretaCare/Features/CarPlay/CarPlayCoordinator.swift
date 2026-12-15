@@ -6,12 +6,13 @@ import UIKit
 /// tells an app which of the two it's on, so both get the same screens and rules.
 ///
 /// Landing screen (Rob's brief, Dec 14, 2026): a list titled AretaCare with three one-tap
-/// starts above it, Talk (solid teal), Catch me up and Share an update (soft teal), and a
-/// single row for the care session: its name over who can see it ("Shared with Sarah",
-/// "Shared with 3 people" or "Only you"). The row opens one screen with the people and the
-/// other care sessions to switch to. It replaced a six-tile grid that held the care
-/// session and its people as tiles, which had replaced navigation-bar buttons that HomeView
-/// doesn't show. The starts are the list's header buttons; a screen that shows fewer than
+/// starts above it, Talk (bright teal), Catch me up and Share an update (deep teal), and two
+/// rows: the care session (its name and colored heart; opens the list of care sessions to
+/// switch to) and who can see it ("Shared with Sarah", "Shared with 3 people" or "Only you";
+/// opens the list of people). Two rows and two screens, like the name button and people
+/// icon before them: one screen holding both read oddly (Rob, Dec 14). It replaced a
+/// six-tile grid that held the care session and its people as tiles, which had replaced
+/// navigation-bar buttons that HomeView doesn't show. The starts are the list's header buttons; a screen that shows fewer than
 /// three of them (`CPListTemplate.maximumHeaderGridButtonCount`) gets them as the list's
 /// first rows instead. "Before a visit" and "After a visit" are gone from the screen: plain
 /// Talk prepares a visit (the backend's question rules apply on every call), and Share an
@@ -32,13 +33,8 @@ final class CarPlayCoordinator {
     /// The starts are the list's first rows, not header buttons: this screen shows fewer
     /// than three header buttons. Decided when the landing screen is made.
     private var startsAsRows = false
-    /// The screen's appearance: the shortcut discs are drawn for light or dark, and drawn
-    /// again when it changes (`appearanceChanged`).
-    private var isDark = true
-    /// The appearance the starts were last drawn for, and the care session row last shown,
-    /// so an unchanged screen isn't sent again.
-    private var drawnDark: Bool?
-    private var shownRow: SessionRow?
+    /// The care session and people rows last shown, so an unchanged screen isn't sent again.
+    private var shownRows: LandingRows?
     /// Hears when the system closes the voice screen itself (its navigation bar button).
     private let templateEvents = TemplateEvents()
     private var callScreen: CarPlayCallScreen?
@@ -106,7 +102,6 @@ final class CarPlayCoordinator {
             }
         }
         interfaceController.delegate = templateEvents
-        isDark = carIsDark
         let landing = makeLanding()
         self.landing = landing
         updateLanding()
@@ -244,7 +239,7 @@ final class CarPlayCoordinator {
         /// The second is shorter, for a narrow button.
         let titles: [String]
         let symbol: String
-        /// Talk: the solid button. The shortcuts are soft, so Talk leads.
+        /// Talk: the bright button. The shortcuts are deep teal, so Talk leads.
         let primary: Bool
         let opening: TalkOpening?
     }
@@ -256,86 +251,86 @@ final class CarPlayCoordinator {
               opening: .shareUpdate),
     ]
 
-    /// What the care session row shows: the current care session, or, without one, what's
-    /// missing ("Not signed in", "No care session yet", "AretaCare is off"), disabled. A
-    /// list's title can't change once it's made, so the row says it; a tap on a start then
-    /// says what to do.
-    private struct SessionRow: Equatable {
+    /// What the two rows under the starts show.
+    private struct LandingRows: Equatable {
+        var session: Row
+        var people: Row
+    }
+
+    /// One row. Without a care session both rows are disabled and carry no names: the care
+    /// session row says what's missing ("Not signed in", "No care session yet", "AretaCare
+    /// is off"), since a list's title can't change once it's made, and a tap on a start then
+    /// says what to do. Both rows stay, so the screen keeps its shape while it loads.
+    private struct Row: Equatable {
         var text: String
         var detail: String?
-        /// Set for a care session (its heart's color, nil for navy); the row opens it.
-        var isSession = false
+        /// Set when there's a care session: the row opens its list.
+        var isEnabled = false
+        /// The care session's heart color (nil: navy).
         var colorKey: String?
     }
 
     /// Built for what the screen shows at connect, so the first screen needs no reload.
     private func makeLanding() -> CPListTemplate {
         startsAsRows = CPListTemplate.maximumHeaderGridButtonCount < Self.starts.count
-        let row = sessionRow()
-        shownRow = row
-        drawnDark = isDark
-        return CPListTemplate(title: "AretaCare", sections: sections(for: row),
+        let rows = landingRows()
+        shownRows = rows
+        return CPListTemplate(title: "AretaCare", sections: sections(for: rows),
                               assistantCellConfiguration: nil,
                               headerGridButtons: startsAsRows ? nil : headerButtons())
     }
 
-    private func sessionRow() -> SessionRow {
+    private func landingRows() -> LandingRows {
         let auth = AuthManager.shared
+        let noPeople = Row(text: "Shared with")
         // Turned off: no care-session name or people, whatever finished loading.
-        guard CarPlaySettings.isEnabled else { return SessionRow(text: "AretaCare is off") }
+        guard CarPlaySettings.isEnabled else {
+            return LandingRows(session: Row(text: "AretaCare is off"), people: noPeople)
+        }
         if auth.isAuthenticated, let session = sessionVM.currentSession {
-            return SessionRow(text: session.name, detail: Self.sharedWithLine(otherPeople(in: session)),
-                              isSession: true, colorKey: session.colorKey)
+            return LandingRows(
+                session: Row(text: session.name, detail: "Care session", isEnabled: true, colorKey: session.colorKey),
+                people: Row(text: Self.sharedWithLine(otherPeople(in: session)), isEnabled: true))
         }
+        let session: Row
         if !hasLoadedOnce || (auth.isAuthenticated && isLoadingSessions) {
-            return SessionRow(text: "Care session", detail: "Loading…")
+            session = Row(text: "Care session", detail: "Loading…")
+        } else if auth.startupErrorMessage != nil {
+            session = Row(text: "Care session", detail: "Can't connect right now")
+        } else if !auth.isAuthenticated {
+            session = Row(text: "Not signed in")
+        } else if sessionVM.sessions.isEmpty, sessionVM.errorMessage == nil {
+            session = Row(text: "No care session yet")
+        } else {
+            session = Row(text: "Care session", detail: "Can't load right now")
         }
-        if auth.startupErrorMessage != nil {
-            return SessionRow(text: "Care session", detail: "Can't connect right now")
-        }
-        if !auth.isAuthenticated { return SessionRow(text: "Not signed in") }
-        if sessionVM.sessions.isEmpty, sessionVM.errorMessage == nil {
-            return SessionRow(text: "No care session yet")
-        }
-        return SessionRow(text: "Care session", detail: "Can't load right now")
+        return LandingRows(session: session, people: noPeople)
     }
 
     private func updateLanding() {
         guard let landing else { return }
-        let row = sessionRow()
-        let restyle = drawnDark != isDark
-        guard row != shownRow || restyle else { return }
-        let rowChanged = row != shownRow
-        shownRow = row
-        drawnDark = isDark
-        if restyle, !startsAsRows { landing.headerGridButtons = headerButtons() }
-        if rowChanged || (restyle && startsAsRows) { landing.updateSections(sections(for: row)) }
-    }
-
-    /// The screen switched between light and dark (a car's day and night): the shortcut
-    /// discs are drawn again.
-    func appearanceChanged(dark: Bool) {
-        isDark = dark
-        updateLanding()
+        let rows = landingRows()
+        guard rows != shownRows else { return }
+        shownRows = rows
+        landing.updateSections(sections(for: rows))
     }
 
     private func headerButtons() -> [CPGridButton] {
         Self.starts.map { start in
-            let image = CarPlayImages.headerButton(start.symbol, primary: start.primary, dark: isDark, scale: carScale)
+            let image = CarPlayImages.headerButton(start.symbol, primary: start.primary, scale: carScale)
             return CPGridButton(titleVariants: start.titles, image: image) { [weak self] _ in
                 self?.startCall(opening: start.opening)
             }
         }
     }
 
-    /// The care session row, after the starts when they're rows. A section header would add
-    /// height without saying more than the heart and the "Shared with" line do.
-    private func sections(for row: SessionRow) -> [CPListSection] {
+    /// The care session and people rows, after the starts when they're rows.
+    private func sections(for rows: LandingRows) -> [CPListSection] {
         var sections: [CPListSection] = []
         if startsAsRows {
             let items = Self.starts.map { start -> CPListItem in
                 let item = CPListItem(text: start.titles[0], detailText: nil, image: CarPlayImages.startRowIcon(
-                    start.symbol, primary: start.primary, dark: isDark, scale: carScale))
+                    start.symbol, primary: start.primary, scale: carScale))
                 item.handler = { [weak self] _, completion in
                     self?.startCall(opening: start.opening)
                     completion()
@@ -344,24 +339,31 @@ final class CarPlayCoordinator {
             }
             sections.append(CPListSection(items: items))
         }
-        let image = row.isSession
-            ? CarPlayImages.sessionIcon(colorKey: row.colorKey, scale: carScale)
-            : CarPlayImages.placeholderSessionIcon(scale: carScale)
+        let session = listItem(rows.session, image: rows.session.isEnabled
+            ? CarPlayImages.sessionIcon(colorKey: rows.session.colorKey, scale: carScale)
+            : CarPlayImages.placeholderIcon("heart.fill", scale: carScale)) { [weak self] in self?.showSessionList() }
+        let people = listItem(rows.people, image: rows.people.isEnabled
+            ? CarPlayImages.peopleIcon(scale: carScale)
+            : CarPlayImages.placeholderIcon("person.2.fill", scale: carScale)) { [weak self] in self?.showPeople() }
+        sections.append(CPListSection(items: [session, people]))
+        return sections
+    }
+
+    private func listItem(_ row: Row, image: UIImage, open: @escaping () -> Void) -> CPListItem {
         let item = CPListItem(text: row.text, detailText: row.detail, image: image, accessoryImage: nil,
-                              accessoryType: row.isSession ? .disclosureIndicator : .none)
-        if row.isSession {
-            item.handler = { [weak self] _, completion in
-                self?.showSessionScreen()
+                              accessoryType: row.isEnabled ? .disclosureIndicator : .none)
+        if row.isEnabled {
+            item.handler = { _, completion in
+                open()
                 completion()
             }
         } else {
             item.isEnabled = false
         }
-        sections.append(CPListSection(items: [item]))
-        return sections
+        return item
     }
 
-    // MARK: - The care session screen (template depth 2)
+    // MARK: - Lists (template depth 2)
 
     /// First names of everyone else who can see a care session, owner first: the people the
     /// phone's chat title lists (`SessionTitleView`).
@@ -388,20 +390,39 @@ final class CarPlayCoordinator {
     /// Some cars show only 12 rows and cut the rest from the end.
     private var rowLimit: Int { max(1, Int(CPListTemplate.maximumItemCount)) }
 
-    /// The care session row: one screen titled with the current care session's name. First
-    /// who can see it (owner first, the owner and you marked; read-only, sharing is managed
-    /// in the app), then the other care sessions by latest activity, each with who can see
-    /// it. One tap shows the people and a second switches: a "Switch / View people" choice
-    /// first would have taken a tap and the last of CarPlay's three template levels.
-    /// Choosing a care session makes it current and goes back to the landing screen.
-    private func showSessionScreen() {
+    /// The care session row: every care session, the current one first and marked, then the
+    /// rest by latest activity, each saying who can see it. Choosing one makes it current and
+    /// goes back to the landing screen; the current one just goes back.
+    private func showSessionList() {
+        AuthManager.shared.recordActivity()
+        // Already open (a tap delivered twice over a wireless link).
+        guard CarPlaySettings.isEnabled, interfaceController.topTemplate === landing,
+              let current = sessionVM.currentSession else { return }
+        let sessions = [current] + sessionVM.sessions
+            .filter { $0.id != current.id }
+            .sorted { $0.lastActivity > $1.lastActivity }
+        let items: [CPListItem] = sessions.prefix(rowLimit).map { session in
+            let shared = Self.sharedWithLine(otherPeople(in: session))
+            let item = CPListItem(text: session.name,
+                                  detailText: session.id == current.id ? "Current · \(shared)" : shared,
+                                  image: CarPlayImages.sessionIcon(colorKey: session.colorKey, scale: carScale))
+            item.handler = { [weak self] _, completion in
+                self?.choose(session)
+                completion()
+            }
+            return item
+        }
+        let list = CPListTemplate(title: "Care Sessions", sections: [CPListSection(items: items)])
+        interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
+    }
+
+    /// The people row: everyone who can see the current care session, owner first, with the
+    /// owner and you marked. Read-only: sharing is managed in the app.
+    private func showPeople() {
         AuthManager.shared.recordActivity()
         // Already open (a tap delivered twice over a wireless link).
         guard CarPlaySettings.isEnabled, interfaceController.topTemplate === landing,
               let session = sessionVM.currentSession else { return }
-        let others = sessionVM.sessions
-            .filter { $0.id != session.id }
-            .sorted { $0.lastActivity > $1.lastActivity }
         let me = AuthManager.shared.currentUser?.id
         var people: [(name: String, detail: String?)] = [
             (session.ownerName, session.ownerId == me ? "Owner · You" : "Owner"),
@@ -410,32 +431,15 @@ final class CarPlayCoordinator {
             .filter { $0.userId != session.ownerId }
             .sorted { $0.addedAt < $1.addedAt }
             .map { ($0.name, $0.userId == me ? "You" : nil) }
-        // Both sections fit in the rows a car shows (some show 12). The other care sessions
-        // get up to half when there are many people; the people get the rest, the last row
-        // that fits saying how many more there are (a care session holds up to 10 people).
-        let limit = rowLimit
-        let switchCount = others.isEmpty ? 0 : min(others.count, max(limit / 2, limit - people.count))
-        let peopleLimit = max(1, limit - switchCount)
-        if people.count > peopleLimit {
-            people = Array(people.prefix(peopleLimit - 1)) + [("\(people.count - peopleLimit + 1) more", nil)]
+        // A care session holds at most 10 people, but a car may show fewer rows: the last
+        // row that fits says how many more there are.
+        if people.count > rowLimit {
+            people = Array(people.prefix(rowLimit - 1)) + [("\(people.count - rowLimit + 1) more", nil)]
         }
         let icon = UIImage(systemName: "person.crop.circle.fill")
-        var sections = [CPListSection(items: people.map { CPListItem(text: $0.name, detailText: $0.detail, image: icon) },
-                                      header: "Who can see it", sectionIndexTitle: nil)]
-        if switchCount > 0 {
-            let items = others.prefix(switchCount).map { other -> CPListItem in
-                let item = CPListItem(text: other.name, detailText: Self.sharedWithLine(otherPeople(in: other)),
-                                      image: CarPlayImages.sessionIcon(colorKey: other.colorKey, scale: carScale))
-                item.handler = { [weak self] _, completion in
-                    self?.choose(other)
-                    completion()
-                }
-                return item
-            }
-            sections.append(CPListSection(items: items, header: "Switch care session", sectionIndexTitle: nil))
-        }
-        let screen = CPListTemplate(title: session.name, sections: sections)
-        interfaceController.pushTemplate(screen, animated: true) { _, _ in }  // a refusal without one throws
+        let items = people.map { CPListItem(text: $0.name, detailText: $0.detail, image: icon) }
+        let list = CPListTemplate(title: "Shared With", sections: [CPListSection(items: items)])
+        interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
     }
 
     private var carScale: CGFloat { interfaceController.carTraitCollection.displayScale }
