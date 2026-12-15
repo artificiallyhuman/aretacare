@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Images for the CarPlay screens (in the car and on HomeView), drawn in code (no asset
-/// files): the landing screen's start, care-session and people icons, the
+/// files): the landing screen's start and care-session icons, the
 /// voice screen's Mute and End buttons, its state animations, and (iOS 27) its backgrounds.
 /// Colors come from the app icon: navy, teal, sky blue and mint.
 ///
@@ -30,9 +30,7 @@ enum CarPlayImages {
     private static let shortcutSymbol = UIColor(hex: 0x6FE6CB)
     /// A care session with no color of its own: the app icon's navy.
     private static let sessionColors = Gradient(top: UIColor(hex: 0x1C5D93), bottom: UIColor(hex: 0x0A355C))
-    /// Who can see the care session: a quiet slate, so the care session's own color leads.
-    private static let peopleColors = Gradient(top: UIColor(hex: 0x9AA8BE), bottom: UIColor(hex: 0x5A6A85))
-    /// The care session and people rows before there's a care session to show.
+    /// The care session row before there's a care session to show.
     private static let placeholderColors = Gradient(top: UIColor(hex: 0xC3C8D0), bottom: UIColor(hex: 0x8E949E))
 
     /// A start's row icon: a rounded square, like the icons in Settings, so the starts read as
@@ -52,13 +50,8 @@ enum CarPlayImages {
         tile("heart.fill", colors: sessionGradient(colorKey: colorKey), side: listSide, scale: scale)
     }
 
-    /// The row for who can see the care session.
-    static func peopleIcon(scale: CGFloat) -> UIImage {
-        tile("person.2.fill", colors: peopleColors, side: listSide, scale: scale)
-    }
-
-    /// The care session or people row while there's no care session to show (loading,
-    /// signed out, none yet, or turned off): grey.
+    /// The care session row while there's no care session to show (loading, signed out,
+    /// none yet, or turned off): grey.
     static func placeholderIcon(_ symbol: String, scale: CGFloat) -> UIImage {
         tile(symbol, colors: placeholderColors, side: listSide, scale: scale)
     }

@@ -7,11 +7,11 @@ import UIKit
 ///
 /// Landing screen (Rob's brief, Dec 14, 2026): a list titled AretaCare in two groups. First
 /// the three one-tap starts as rows, each with a square icon and a short line saying what it
-/// does: Talk (bright teal), Catch me up and Share an update (deep teal). Then the care
-/// session (its name and colored heart; opens the list of care sessions to switch to) and
-/// who can see it ("Shared with Sarah", "Shared with 3 people" or "Only you"; opens the list
-/// of people), each with a disclosure arrow. Two rows and two screens, like the name button
-/// and people icon before them: one screen holding both read oddly (Rob, Dec 14).
+/// does: Talk (bright teal), Catch me up and Share an update (deep teal). Then, under a "Care
+/// session" header, one row: the care session's name and colored heart, with who can see it
+/// on the second line ("Shared with Sarah & Tom", or "Only you"), opening the list of care
+/// sessions to switch to. Who can see it was a row and a screen of its own for a few hours
+/// on Dec 14 (Rob: nothing to do with that list in the car, so a tap for nothing).
 ///
 /// Rows, because they're what HomeView passes on. Buttons above the list
 /// (`headerGridButtons`) looked right there, but HomeView drops their taps: it tells
@@ -36,8 +36,8 @@ final class CarPlayCoordinator {
     private var landing: CPListTemplate?
     /// The three start rows, made once and reused when the care session rows change.
     private var startItems: [CPListItem] = []
-    /// The care session and people rows last shown, so an unchanged screen isn't sent again.
-    private var shownRows: LandingRows?
+    /// The care session row last shown, so an unchanged screen isn't sent again.
+    private var shownRow: Row?
     /// Hears when the system closes the voice screen itself (its navigation bar button).
     private let templateEvents = TemplateEvents()
     private var callScreen: CarPlayCallScreen?
@@ -256,20 +256,14 @@ final class CarPlayCoordinator {
               primary: false, opening: .shareUpdate),
     ]
 
-    /// What the two rows under the starts show.
-    private struct LandingRows: Equatable {
-        var session: Row
-        var people: Row
-    }
-
-    /// One row. Without a care session both rows are disabled and carry no names: the care
-    /// session row says what's missing ("Not signed in", "No care session yet", "AretaCare
-    /// is off"), since a list's title can't change once it's made, and a tap on a start then
-    /// says what to do. Both rows stay, so the screen keeps its shape while it loads.
+    /// The care session row. Without a care session it's disabled, carries no names and says
+    /// what's missing ("Loading…", "Not signed in", "No care session yet", "AretaCare is
+    /// off"), since a list's title can't change once it's made; a tap on a start then says
+    /// what to do. The row stays, so the screen keeps its shape while it loads.
     private struct Row: Equatable {
         var text: String
         var detail: String?
-        /// Set when there's a care session: the row opens its list.
+        /// Set when there's a care session: the row opens the list of care sessions.
         var isEnabled = false
         /// The care session's heart color (nil: navy).
         var colorKey: String?
@@ -286,70 +280,55 @@ final class CarPlayCoordinator {
             }
             return item
         }
-        let rows = landingRows()
-        shownRows = rows
-        return CPListTemplate(title: "AretaCare", sections: sections(for: rows))
+        let row = sessionRow()
+        shownRow = row
+        return CPListTemplate(title: "AretaCare", sections: sections(for: row))
     }
 
-    private func landingRows() -> LandingRows {
+    private func sessionRow() -> Row {
         let auth = AuthManager.shared
-        let noPeople = Row(text: "Shared with")
         // Turned off: no care-session name or people, whatever finished loading.
-        guard CarPlaySettings.isEnabled else {
-            return LandingRows(session: Row(text: "AretaCare is off"), people: noPeople)
-        }
+        guard CarPlaySettings.isEnabled else { return Row(text: "AretaCare is off") }
         if auth.isAuthenticated, let session = sessionVM.currentSession {
-            return LandingRows(
-                session: Row(text: session.name, detail: "Care session", isEnabled: true, colorKey: session.colorKey),
-                people: Row(text: Self.sharedWithLine(otherPeople(in: session)), isEnabled: true))
+            return Row(text: session.name, detail: Self.sharedWithLine(otherPeople(in: session)),
+                       isEnabled: true, colorKey: session.colorKey)
         }
-        let session: Row
-        if !hasLoadedOnce || (auth.isAuthenticated && isLoadingSessions) {
-            session = Row(text: "Care session", detail: "Loading…")
-        } else if auth.startupErrorMessage != nil {
-            session = Row(text: "Care session", detail: "Can't connect right now")
-        } else if !auth.isAuthenticated {
-            session = Row(text: "Not signed in")
-        } else if sessionVM.sessions.isEmpty, sessionVM.errorMessage == nil {
-            session = Row(text: "No care session yet")
-        } else {
-            session = Row(text: "Care session", detail: "Can't load right now")
-        }
-        return LandingRows(session: session, people: noPeople)
+        if !hasLoadedOnce || (auth.isAuthenticated && isLoadingSessions) { return Row(text: "Loading…") }
+        if auth.startupErrorMessage != nil { return Row(text: "Can't connect right now") }
+        if !auth.isAuthenticated { return Row(text: "Not signed in") }
+        if sessionVM.sessions.isEmpty, sessionVM.errorMessage == nil { return Row(text: "No care session yet") }
+        return Row(text: "Can't load right now")
     }
 
     private func updateLanding() {
         guard let landing else { return }
-        let rows = landingRows()
-        guard rows != shownRows else { return }
-        shownRows = rows
-        landing.updateSections(sections(for: rows))
+        let row = sessionRow()
+        guard row != shownRow else { return }
+        shownRow = row
+        landing.updateSections(sections(for: row))
     }
 
-    /// The starts, then the care session and people rows. Two sections, so the gap between
-    /// them groups the starts apart from where you are.
-    private func sections(for rows: LandingRows) -> [CPListSection] {
-        let session = listItem(rows.session, image: rows.session.isEnabled
-            ? CarPlayImages.sessionIcon(colorKey: rows.session.colorKey, scale: carScale)
-            : CarPlayImages.placeholderIcon("heart.fill", scale: carScale)) { [weak self] in self?.showSessionList() }
-        let people = listItem(rows.people, image: rows.people.isEnabled
-            ? CarPlayImages.peopleIcon(scale: carScale)
-            : CarPlayImages.placeholderIcon("person.2.fill", scale: carScale)) { [weak self] in self?.showPeople() }
-        return [CPListSection(items: startItems), CPListSection(items: [session, people])]
-    }
-
-    private func listItem(_ row: Row, image: UIImage, open: @escaping () -> Void) -> CPListItem {
-        let item = CPListItem(text: row.text, detailText: row.detail, image: image, accessoryImage: nil,
-                              accessoryType: row.isEnabled ? .disclosureIndicator : .none)
+    /// The starts, then the care session under a "Care session" header. CarPlay draws the
+    /// rows itself (no colors of our own), so the header, the round heart and the arrow are
+    /// what set the care session apart from the three square actions (Rob, Dec 14, 2026).
+    /// Who can see it is the row's second line: there's nothing to do with that list in the
+    /// car, so a screen of its own was a tap for nothing (Rob, Dec 14).
+    private func sections(for row: Row) -> [CPListSection] {
+        let item = CPListItem(text: row.text, detailText: row.detail,
+                              image: row.isEnabled
+                                ? CarPlayImages.sessionIcon(colorKey: row.colorKey, scale: carScale)
+                                : CarPlayImages.placeholderIcon("heart.fill", scale: carScale),
+                              accessoryImage: nil, accessoryType: row.isEnabled ? .disclosureIndicator : .none)
         if row.isEnabled {
-            item.handler = { _, completion in
-                open()
+            item.handler = { [weak self] _, completion in
+                self?.showSessionList()
                 completion()
             }
         } else {
             item.isEnabled = false
         }
-        return item
+        return [CPListSection(items: startItems),
+                CPListSection(items: [item], header: "Care session", sectionIndexTitle: nil)]
     }
 
     // MARK: - Lists (template depth 2)
@@ -364,15 +343,16 @@ final class CarPlayCoordinator {
         return names.map(SessionTitleView.firstName)
     }
 
-    /// Who else can see a care session: "Shared with Sarah", "Shared with Sarah & Tom", a
-    /// count when the names would make it long ("Shared with 3 people"), or "Only you".
+    /// Who else can see a care session, by first name, owner first: "Shared with Sarah",
+    /// "Shared with Sarah & Tom", "Shared with Sarah, Tom & Ana", "Shared with Sarah, Tom &
+    /// 2 others", or "Only you". CarPlay cuts a line too long for the screen.
     static func sharedWithLine(_ others: [String]) -> String {
         switch others.count {
         case 0: return "Only you"
-        case 1 where others[0].count <= 20: return "Shared with \(others[0])"
-        case 1: return "Shared with 1 person"
-        case 2 where others[0].count + others[1].count <= 17: return "Shared with \(others[0]) & \(others[1])"
-        default: return "Shared with \(others.count) people"
+        case 1: return "Shared with \(others[0])"
+        case 2: return "Shared with \(others[0]) & \(others[1])"
+        case 3: return "Shared with \(others[0]), \(others[1]) & \(others[2])"
+        default: return "Shared with \(others[0]), \(others[1]) & \(others.count - 2) others"
         }
     }
 
@@ -402,32 +382,6 @@ final class CarPlayCoordinator {
             return item
         }
         let list = CPListTemplate(title: "Care Sessions", sections: [CPListSection(items: items)])
-        interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
-    }
-
-    /// The people row: everyone who can see the current care session, owner first, with the
-    /// owner and you marked. Read-only: sharing is managed in the app.
-    private func showPeople() {
-        AuthManager.shared.recordActivity()
-        // Already open (a tap delivered twice over a wireless link).
-        guard CarPlaySettings.isEnabled, interfaceController.topTemplate === landing,
-              let session = sessionVM.currentSession else { return }
-        let me = AuthManager.shared.currentUser?.id
-        var people: [(name: String, detail: String?)] = [
-            (session.ownerName, session.ownerId == me ? "Owner · You" : "Owner"),
-        ]
-        people += session.collaborators
-            .filter { $0.userId != session.ownerId }
-            .sorted { $0.addedAt < $1.addedAt }
-            .map { ($0.name, $0.userId == me ? "You" : nil) }
-        // A care session holds at most 10 people, but a car may show fewer rows: the last
-        // row that fits says how many more there are.
-        if people.count > rowLimit {
-            people = Array(people.prefix(rowLimit - 1)) + [("\(people.count - rowLimit + 1) more", nil)]
-        }
-        let icon = UIImage(systemName: "person.crop.circle.fill")
-        let items = people.map { CPListItem(text: $0.name, detailText: $0.detail, image: icon) }
-        let list = CPListTemplate(title: "Shared With", sections: [CPListSection(items: items)])
         interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
     }
 
