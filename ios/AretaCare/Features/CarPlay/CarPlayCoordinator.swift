@@ -1,28 +1,43 @@
 import CarPlay
 import UIKit
 
-/// Runs AretaCare on the CarPlay screen.
+/// Runs AretaCare on the CarPlay screen: in the car, and on HomeView, which shows CarPlay
+/// apps from the iPhone at home (conversational apps since HomeView 27.3, Dec 2026). Nothing
+/// tells an app which of the two it's on, so both get the same screens and rules.
 ///
-/// Landing screen: a grid of four one-tap starts (Talk, Catch me up, Before a visit, After a
-/// visit) as round colored tiles, under a navigation bar titled AretaCare with the care
-/// session's name on a rounded button (the list of care sessions) and, when it's shared, a
-/// people icon (who can see it).
-/// One layout for every car: an app that isn't a navigation app can't measure the car's
-/// screen (its `carWindow` is only laid out for navigation apps), and CarPlay centers a grid
-/// on any screen, where a list (or buttons pinned above one) left a tall screen's lower half
-/// empty in the Subaru. A start opens the voice screen and starts a Talk call. Apple's
-/// rules for the category (CarPlay Developer Guide, Oct 2026): voice first, no text or
-/// images in answers, at most three templates deep, the microphone only with the voice
-/// control template, and never a message telling the driver to pick up the phone.
+/// Landing screen (Rob's brief, Dec 14, 2026): a list titled AretaCare in two groups. First
+/// the three one-tap starts as rows, each with a square icon and a short line saying what it
+/// does: Talk, Catch me up and Share an update, all bright teal. Then, under a "Care
+/// session" header, one row: the care session's name and colored heart, with who can see it
+/// on the second line ("Shared with Sarah & Tom", or "Only you"), opening the list of care
+/// sessions to switch to. Who can see it was a row and a screen of its own for a few hours
+/// on Dec 14 (Rob: nothing to do with that list in the car, so a tap for nothing).
+///
+/// Rows, because they're what HomeView passes on. Buttons above the list
+/// (`headerGridButtons`) looked right there, but HomeView drops their taps: it tells
+/// CarPlay it supports none (`preferredListMaximumHeaderGridButtonCount` 0, in its
+/// `pebbleplayd` log, Dec 14, 2026), and CarPlay reads 0 as "not set" and reports 9, so the
+/// app can't tell. Before that: a six-tile grid with the care session and people as tiles,
+/// and before it navigation-bar buttons, which HomeView doesn't show. "Before a visit" and
+/// "After a visit" are gone from the screen: plain Talk prepares a visit (the backend's
+/// question rules apply on every call), and Share an update covers a visit and anything
+/// else. One layout for every screen: an app that isn't a navigation app can't measure the
+/// screen (its `carWindow` is only laid out for navigation apps).
+///
+/// A start opens the voice screen and starts a Talk call. Apple's rules for the category
+/// (CarPlay Developer Guide, Oct 2026): voice first, no text or images in answers, at most
+/// three templates deep, the microphone only with the voice control template, and never a
+/// message telling the driver to pick up the phone.
 @available(iOS 26.4, *)
 @MainActor
 final class CarPlayCoordinator {
     private let interfaceController: CPInterfaceController
     private var sessionVM = SessionViewModel()
-    private var landing: CPGridTemplate?
-    /// What the landing screen's navigation bar shows now (its title, and the care session's
-    /// name on the button), so an unchanged one isn't sent to the car again.
-    private var shownHeader: (title: String, sessionName: String?, isShared: Bool)?
+    private var landing: CPListTemplate?
+    /// The three start rows, made once and reused when the care session rows change.
+    private var startItems: [CPListItem] = []
+    /// The care session row last shown, so an unchanged screen isn't sent again.
+    private var shownRow: Row?
     /// Hears when the system closes the voice screen itself (its navigation bar button).
     private let templateEvents = TemplateEvents()
     private var callScreen: CarPlayCallScreen?
@@ -37,6 +52,11 @@ final class CarPlayCoordinator {
     /// so they give up after `prepareTimeoutSeconds` and say so, rather than leave the
     /// landing screen ignoring taps.
     private var preparing: UUID?
+    /// The tapped start row's completion: CarPlay shows a spinner on the row until it's
+    /// called. Called once, when the checks end (`endPreparing`): the voice screen is up, an
+    /// alert says why not, or the checks were cancelled. Calling it at once left the row
+    /// looking idle for up to `prepareTimeoutSeconds` while further taps were ignored.
+    private var rowDone: (() -> Void)?
     private static let prepareTimeoutSeconds: Double = 15
     private var isPreparing: Bool { preparing != nil }
     private var isLoadingSessions = false
@@ -69,9 +89,10 @@ final class CarPlayCoordinator {
     /// weakly, and `TalkViewModel.current` lets go when the call ends.
     private static var callsAwaitingResult: [TalkViewModel] = []
 
-    /// The person turned AretaCare off for CarPlay (Settings → Use in CarPlay). Said in
-    /// "when you're parked" form, like the other things that need the phone.
-    static let turnedOffInCar = "AretaCare is turned off for CarPlay. You can turn it on in AretaCare's Settings when you're parked."
+    /// The person turned AretaCare off here (Settings → Use in CarPlay & HomeView). Said in
+    /// "later" form, like the other things that need the phone: it fits the car (where it
+    /// must never send the driver to the phone now) and HomeView at home alike.
+    static let turnedOffInCar = "AretaCare is turned off for CarPlay and HomeView. You can turn it back on later in AretaCare's Settings."
 
     init(interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
@@ -158,7 +179,7 @@ final class CarPlayCoordinator {
         // below lets that request finish, and its late response ends the call by its id.
         if isPreparing { startTask?.cancel() }
         startTask = nil
-        preparing = nil
+        endPreparing()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         templateEvents.didDisappear = nil
@@ -170,16 +191,19 @@ final class CarPlayCoordinator {
         }
     }
 
-    /// "Use in CarPlay" changed on the phone. Off: whatever is under way stops (a tap's
-    /// checks, a list, a call started here) and the care sessions held for this screen are
-    /// dropped, so nothing that finishes late can show a name. A call started on the phone
-    /// keeps its voice screen: its audio is already in the car, and Mute and End are all it
-    /// shows. On: the landing screen loads again.
+    /// "Use in CarPlay & HomeView" changed on the phone. Off: whatever is under way stops (a
+    /// tap's checks, a list, a call started here) and the care sessions held for this screen
+    /// are dropped, so nothing that finishes late can show a name. A call started on the
+    /// phone keeps a voice screen with End only: in a car its audio has moved there and the
+    /// driver needs a way to end it, but nobody at a household screen should be able to unmute
+    /// someone's call (review, Dec 14, 2026). On: the landing screen loads again, and a phone
+    /// call's screen gets its Mute back.
     private func carPlaySettingChanged() {
         guard isConnected else { return }
         if CarPlaySettings.isEnabled {
             updateLanding()
             Task { await loadSessions() }
+            showLiveCallIfAny()  // a phone call's screen gets its Mute back
             return
         }
         // Only a tap's checks are cancelled, as in `disconnect()`: once the call has begun,
@@ -188,12 +212,14 @@ final class CarPlayCoordinator {
         // call). Ending it below lets that request finish; its late response ends the call.
         if isPreparing { startTask?.cancel() }
         startTask = nil
-        preparing = nil
+        endPreparing()
         replaceSessions()
         updateLanding()
         interfaceController.popToRootTemplate(animated: false) { _, _ in }
         if let live = TalkViewModel.current, live.surface == .carPlay, live.isActive {
             Task { await live.end() }
+        } else {
+            showLiveCallIfAny()  // a phone call's screen, rebuilt with End only
         }
     }
 
@@ -222,86 +248,104 @@ final class CarPlayCoordinator {
 
     // MARK: - Landing screen
 
-    /// The four one-tap starts as a grid: CarPlay sizes and centers a grid on any screen,
-    /// wide or tall, where a list's content sits at the top and leaves a tall screen's lower
-    /// half empty. Titles list a shorter variant for narrow buttons.
-    private func makeLanding() -> CPGridTemplate {
-        let buttons = Self.starts.map { start in
-            let image = CarPlayImages.startTile(start.symbol, colors: start.colors, scale: carScale)
-            return CPGridButton(titleVariants: start.titles, image: image) { [weak self] _ in
-                self?.startCall(opening: start.opening)
-            }
-        }
-        return CPGridTemplate(title: "AretaCare", gridButtons: buttons)
-    }
-
     private struct Start {
-        let titles: [String]
+        let title: String
+        /// What it does, in a few words under the title.
+        let detail: String
         let symbol: String
-        let colors: CarPlayImages.Gradient
         let opening: TalkOpening?
     }
 
     private static let starts = [
-        Start(titles: ["Talk"], symbol: "waveform", colors: CarPlayImages.talkColors, opening: nil),
-        Start(titles: ["Catch me up", "Catch up"], symbol: "sun.horizon.fill",
-              colors: CarPlayImages.catchUpColors, opening: .catchUp),
-        Start(titles: ["Before a visit", "Before visit"], symbol: "list.clipboard.fill",
-              colors: CarPlayImages.visitPrepColors, opening: .visitPrep),
-        Start(titles: ["After a visit", "After visit"], symbol: "square.and.pencil",
-              colors: CarPlayImages.visitDebriefColors, opening: .visitDebrief),
+        Start(title: "Talk", detail: "Start a conversation", symbol: "waveform", opening: nil),
+        Start(title: "Catch me up", detail: "Hear what's new", symbol: "sun.horizon.fill", opening: .catchUp),
+        Start(title: "Share an update", detail: "A visit, a medication, a symptom", symbol: "square.and.pencil",
+              opening: .shareUpdate),
     ]
 
-    /// The navigation bar: the title AretaCare, then the care session's name on a rounded
-    /// button that opens the list of care sessions, and for a shared care session a people
-    /// icon (CarPlay draws it like its other bar icons) that opens who can see it. A
-    /// "With Sarah" button was small and turned into a count with more people. The title
-    /// was "Care session" for a while, meant as the label for the name, but CarPlay draws the
-    /// title and the buttons apart, so the two didn't read as one (Rob, Nov 25, 2026). The
-    /// title is fixed and short, so a long care-session name can't push it out on a narrow
-    /// screen. Without a care session there are no buttons, and the title says what's
-    /// missing before anyone taps: "Not signed in" or "No care session"; AretaCare while
-    /// sign-in is still being restored or can't reach the server. A tap on a start then
-    /// says what to do.
+    /// The care session row. Without a care session it's disabled, carries no names and says
+    /// what's missing ("Loading…", "Not signed in", "No care session yet", "AretaCare is
+    /// off"), since a list's title can't change once it's made; a tap on a start then says
+    /// what to do. The row stays, so the screen keeps its shape while it loads.
+    private struct Row: Equatable {
+        var text: String
+        var detail: String?
+        /// Set when there's a care session: the row opens the list of care sessions.
+        var isEnabled = false
+        /// The care session's heart color (nil: navy).
+        var colorKey: String?
+        /// The care session shown, and the accounts that can see it (owner and
+        /// collaborators, sorted): what a start checks against the server (`prepareAndStart`).
+        var sessionId: String?
+        var audience: [String] = []
+    }
+
+    /// Built for what the screen shows at connect, so the first screen needs no reload.
+    private func makeLanding() -> CPListTemplate {
+        startItems = Self.starts.map { start in
+            let item = CPListItem(text: start.title, detailText: start.detail,
+                                  image: CarPlayImages.startRowIcon(start.symbol, scale: carScale))
+            item.handler = { [weak self] _, completion in
+                guard let self else { return completion() }
+                self.startCall(opening: start.opening, done: completion)
+            }
+            return item
+        }
+        let row = sessionRow()
+        shownRow = row
+        return CPListTemplate(title: "AretaCare", sections: sections(for: row))
+    }
+
+    /// Everyone who can see a care session, by account (first names can repeat).
+    private static func audience(of session: SessionResponse) -> [String] {
+        Set([session.ownerId] + session.collaborators.map(\.userId)).sorted()
+    }
+
+    private func sessionRow() -> Row {
+        let auth = AuthManager.shared
+        // Turned off: no care-session name or people, whatever finished loading.
+        guard CarPlaySettings.isEnabled else { return Row(text: "AretaCare is off") }
+        if auth.isAuthenticated, let session = sessionVM.currentSession {
+            return Row(text: session.name, detail: Self.sharedWithLine(otherPeople(in: session)),
+                       isEnabled: true, colorKey: session.colorKey, sessionId: session.id,
+                       audience: Self.audience(of: session))
+        }
+        if !hasLoadedOnce || (auth.isAuthenticated && isLoadingSessions) { return Row(text: "Loading…") }
+        if auth.startupErrorMessage != nil { return Row(text: "Can't connect right now") }
+        if !auth.isAuthenticated { return Row(text: "Not signed in") }
+        if sessionVM.sessions.isEmpty, sessionVM.errorMessage == nil { return Row(text: "No care session yet") }
+        return Row(text: "Can't load right now")
+    }
+
     private func updateLanding() {
         guard let landing else { return }
-        let auth = AuthManager.shared
-        let enabled = CarPlaySettings.isEnabled
-        // Turned off: no care-session name or people, whatever finished loading.
-        let session = auth.isAuthenticated && enabled ? sessionVM.currentSession : nil
-        let title: String
-        if !enabled {
-            title = "CarPlay is off"
-        } else if session != nil || !hasLoadedOnce || auth.startupErrorMessage != nil {
-            title = "AretaCare"
-        } else if !auth.isAuthenticated {
-            title = "Not signed in"
-        } else if sessionVM.sessions.isEmpty, sessionVM.errorMessage == nil, !isLoadingSessions {
-            title = "No care session"
-        } else {
-            title = "AretaCare"
-        }
-        let header = (title: title, sessionName: session?.name,
-                      isShared: session.map { !otherPeople(in: $0).isEmpty } ?? false)
-        if let shownHeader, shownHeader == header { return }
-        shownHeader = header
-        if landing.title != header.title { landing.updateTitle(header.title) }
-        // CarPlay lays trailing buttons out from the outside in: the people icon goes at the
-        // edge, the name next to the title.
-        var buttons: [CPBarButton] = []
-        if header.isShared, let icon = UIImage(systemName: "person.2.fill") {
-            let button = CPBarButton(image: icon.withRenderingMode(.alwaysTemplate)) { [weak self] _ in
-                self?.showPeople()
+        let row = sessionRow()
+        guard row != shownRow else { return }
+        shownRow = row
+        landing.updateSections(sections(for: row))
+    }
+
+    /// The starts, then the care session under a "Care session" header. CarPlay draws the
+    /// rows itself (no colors of our own), so the header, the round heart and the arrow are
+    /// what set the care session apart from the three square actions (Rob, Dec 14, 2026).
+    /// Who can see it is the row's second line: there's nothing to do with that list in the
+    /// car, so a screen of its own was a tap for nothing (Rob, Dec 14).
+    private func sections(for row: Row) -> [CPListSection] {
+        let item = CPListItem(text: row.text, detailText: row.detail,
+                              image: row.isEnabled
+                                ? CarPlayImages.sessionIcon(colorKey: row.colorKey, scale: carScale)
+                                : CarPlayImages.placeholderIcon("heart.fill", scale: carScale),
+                              accessoryImage: nil, accessoryType: row.isEnabled ? .disclosureIndicator : .none)
+        if row.isEnabled {
+            item.handler = { [weak self] _, completion in
+                self?.showSessionList()
+                completion()
             }
-            button.buttonStyle = .rounded
-            buttons.append(button)
+        } else {
+            item.isEnabled = false
         }
-        if let name = header.sessionName {
-            let button = CPBarButton(title: name) { [weak self] _ in self?.showSessionList() }
-            button.buttonStyle = .rounded
-            buttons.append(button)
-        }
-        landing.trailingNavigationBarButtons = buttons
+        return [CPListSection(items: startItems),
+                CPListSection(items: [item], header: "Care session", sectionIndexTitle: nil)]
     }
 
     // MARK: - Lists (template depth 2)
@@ -316,21 +360,25 @@ final class CarPlayCoordinator {
         return names.map(SessionTitleView.firstName)
     }
 
-    /// Who else can see a care session, for its row in the list: "With Sarah",
-    /// "With Sarah & Tom", or a count when names would make it long. Nil when only you can.
-    static func sharedWithText(_ others: [String]) -> String? {
-        guard !others.isEmpty else { return nil }
-        let names = others.count == 1 ? others[0] : others.count == 2 ? "\(others[0]) & \(others[1])" : nil
-        if let names, names.count <= 14 { return "With \(names)" }
-        return others.count == 1 ? "With 1 person" : "With \(others.count) people"
+    /// Who else can see a care session, by first name, owner first: "Shared with Sarah",
+    /// "Shared with Sarah & Tom", "Shared with Sarah, Tom & Ana", "Shared with Sarah, Tom &
+    /// 2 others", or "Only you". CarPlay cuts a line too long for the screen.
+    static func sharedWithLine(_ others: [String]) -> String {
+        switch others.count {
+        case 0: return "Only you"
+        case 1: return "Shared with \(others[0])"
+        case 2: return "Shared with \(others[0]) & \(others[1])"
+        case 3: return "Shared with \(others[0]), \(others[1]) & \(others[2])"
+        default: return "Shared with \(others[0]), \(others[1]) & \(others.count - 2) others"
+        }
     }
 
     /// Some cars show only 12 rows and cut the rest from the end.
     private var rowLimit: Int { max(1, Int(CPListTemplate.maximumItemCount)) }
 
-    /// The care-session name button: every care session, the current one first and marked,
-    /// then the rest by latest activity, each saying who else can see it. Choosing one makes
-    /// it current and goes back to the landing screen.
+    /// The care session row: every care session, the current one first and marked, then the
+    /// rest by latest activity, each saying who can see it. Choosing one makes it current and
+    /// goes back to the landing screen; the current one just goes back.
     private func showSessionList() {
         AuthManager.shared.recordActivity()
         // Already open (a tap delivered twice over a wireless link).
@@ -340,10 +388,9 @@ final class CarPlayCoordinator {
             .filter { $0.id != current.id }
             .sorted { $0.lastActivity > $1.lastActivity }
         let items: [CPListItem] = sessions.prefix(rowLimit).map { session in
-            let detail = [session.id == current.id ? "Current" : nil,
-                          Self.sharedWithText(otherPeople(in: session))]
-                .compactMap { $0 }.joined(separator: " · ")
-            let item = CPListItem(text: session.name, detailText: detail.isEmpty ? nil : detail,
+            let shared = Self.sharedWithLine(otherPeople(in: session))
+            let item = CPListItem(text: session.name,
+                                  detailText: session.id == current.id ? "Current · \(shared)" : shared,
                                   image: CarPlayImages.sessionIcon(colorKey: session.colorKey, scale: carScale))
             item.handler = { [weak self] _, completion in
                 self?.choose(session)
@@ -352,32 +399,6 @@ final class CarPlayCoordinator {
             return item
         }
         let list = CPListTemplate(title: "Care Sessions", sections: [CPListSection(items: items)])
-        interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
-    }
-
-    /// The people icon: everyone who can see the current care session, owner first, with
-    /// the owner and you marked. Read-only: sharing is managed in the app.
-    private func showPeople() {
-        AuthManager.shared.recordActivity()
-        // Already open (a tap delivered twice over a wireless link).
-        guard CarPlaySettings.isEnabled, interfaceController.topTemplate === landing,
-              let session = sessionVM.currentSession else { return }
-        let me = AuthManager.shared.currentUser?.id
-        var people: [(name: String, detail: String?)] = [
-            (session.ownerName, session.ownerId == me ? "Owner · You" : "Owner"),
-        ]
-        people += session.collaborators
-            .filter { $0.userId != session.ownerId }
-            .sorted { $0.addedAt < $1.addedAt }
-            .map { ($0.name, $0.userId == me ? "You" : nil) }
-        // A care session holds at most 10 people, but a car may show fewer rows: the last
-        // row that fits says how many more there are.
-        if people.count > rowLimit {
-            people = Array(people.prefix(rowLimit - 1)) + [("\(people.count - rowLimit + 1) more", nil)]
-        }
-        let icon = UIImage(systemName: "person.crop.circle.fill")
-        let items = people.map { CPListItem(text: $0.name, detailText: $0.detail, image: icon) }
-        let list = CPListTemplate(title: "Shared With", sections: [CPListSection(items: items)])
         interfaceController.pushTemplate(list, animated: true) { _, _ in }  // a refusal without one throws
     }
 
@@ -472,35 +493,51 @@ final class CarPlayCoordinator {
 
     // MARK: - Calls
 
-    private func startCall(opening: TalkOpening?) {
-        AuthManager.shared.recordActivity()
+    /// `done` ends the tapped row's spinner: at once when nothing is started, otherwise when
+    /// the checks end. A tap while turned off doesn't count as activity for the idle sign-out.
+    private func startCall(opening: TalkOpening?, done: @escaping () -> Void = {}) {
         if let live = TalkViewModel.current, live.isActive {
+            if CarPlaySettings.isEnabled { AuthManager.shared.recordActivity() }
             showCallScreen(for: live)
-            return
+            return done()
         }
         guard CarPlaySettings.isEnabled else {
-            showAlert(Self.turnedOffInCar, shorter: "AretaCare is turned off for CarPlay.")
-            return
+            showAlert(Self.turnedOffInCar, shorter: "AretaCare is turned off here.")
+            return done()
         }
-        guard !isPreparing else { return }
+        AuthManager.shared.recordActivity()
+        guard !isPreparing else { return done() }
         let token = UUID()
         preparing = token
+        rowDone = done
+        // What the care session row showed when the start was tapped: the call checks it.
+        let seen = shownRow
         startTask = Task { [weak self] in
-            await self?.prepareAndStart(opening: opening, token: token)
+            await self?.prepareAndStart(opening: opening, seen: seen, token: token)
         }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.prepareTimeoutSeconds))
             guard let self, self.preparing == token else { return }
             self.startTask?.cancel()  // every await in the checks is followed by a cancel check
-            self.preparing = nil
+            self.endPreparing()
             // A call started on the phone meanwhile has its voice screen up; don't cover it.
             guard !TalkViewModel.isCallInProgress else { return }
             self.showAlert("AretaCare can't connect right now. Try again in a moment.")
         }
     }
 
-    private func prepareAndStart(opening: TalkOpening?, token: UUID) async {
-        defer { if preparing == token { preparing = nil } }
+    /// The checks before a call are over (the call began, or they failed, timed out or were
+    /// cancelled): taps start calls again and the tapped row stops its spinner. Safe to call
+    /// more than once.
+    private func endPreparing() {
+        preparing = nil
+        let done = rowDone
+        rowDone = nil
+        done?()
+    }
+
+    private func prepareAndStart(opening: TalkOpening?, seen: Row?, token: UUID) async {
+        defer { if preparing == token { endPreparing() } }
         guard NetworkMonitor.shared.isConnected else {
             showAlert("Talk needs an internet connection.")
             return
@@ -526,15 +563,30 @@ final class CarPlayCoordinator {
             showAlert(TalkViewModel.notSetUpInCar)
             return
         }
-        if sessionVM.currentSession == nil {
-            await sessionVM.fetchSessions()
-            guard isConnected, !Task.isCancelled, CarPlaySettings.isEnabled else { return }
-            updateLanding()
+        // Which care session, and who can see it, as the server has them now, not as the row
+        // showed them: a call's recording and journal entries go to everyone in the care
+        // session, and sharing can change on the web or the phone while this screen sits
+        // there (review, Dec 14, 2026). One list request, compared by account. If it can't
+        // be checked, nothing starts.
+        let vm = sessionVM
+        await vm.fetchSessions()
+        guard isConnected, !Task.isCancelled, CarPlaySettings.isEnabled, vm === sessionVM else { return }
+        updateLanding()
+        guard vm.errorMessage == nil else {
+            showAlert("AretaCare couldn't load your care sessions. Try again in a moment.")
+            return
         }
-        guard let sessionId = sessionVM.currentSession?.id else {
-            showAlert(sessionVM.errorMessage == nil
-                      ? TalkViewModel.noCareSessionInCar
-                      : "AretaCare couldn't load your care sessions. Try again in a moment.")
+        guard let sessionId = vm.currentSession?.id else {
+            showAlert(TalkViewModel.noCareSessionInCar)
+            return
+        }
+        // The person tapped with the row as it was. If the care session or its people
+        // changed (including a care session they lost, which the list replaces with another),
+        // the row now shows the new ones and the call waits for another tap.
+        let now = sessionRow()
+        if now.sessionId != seen?.sessionId || now.audience != seen?.audience {
+            showAlert(Self.changedMessage(now, sameSession: now.sessionId == seen?.sessionId),
+                      shorter: "Tap again to start.")
             return
         }
         // A call started on the phone during the checks above: show that one instead.
@@ -549,8 +601,16 @@ final class CarPlayCoordinator {
         showCallScreen(for: talk)
         // `begin` claims `TalkViewModel.current` before its first await, so a tap from here on
         // shows this call's voice screen instead of starting another.
-        if preparing == token { preparing = nil }
+        if preparing == token { endPreparing() }
         await talk.begin(sessionId: sessionId, opening: opening)
+    }
+
+    /// What a start says when the care session row changed before the call could start.
+    private static func changedMessage(_ row: Row, sameSession: Bool) -> String {
+        let line = (row.detail ?? "").prefix(1).lowercased() + (row.detail ?? "").dropFirst()
+        return sameSession
+            ? "Sharing for \(row.text) has changed: \(line). Tap again to start."
+            : "Talk will use \(row.text), \(line). Tap again to start."
     }
 
     /// A call is live (started here, or on the phone): show the voice screen for it, so the
@@ -563,14 +623,17 @@ final class CarPlayCoordinator {
     private func showCallScreen(for talk: TalkViewModel) {
         // A call started on the phone is now the driver's: the server adds its driving rules.
         talk.moveToCar()
-        if let callScreen, callScreen.talk === talk {
+        // Turned off: End only (see `carPlaySettingChanged`). A screen built the other way is
+        // replaced; its states and buttons are fixed when it's made.
+        let endOnly = !CarPlaySettings.isEnabled
+        if let callScreen, callScreen.talk === talk, callScreen.endOnly == endOnly {
             setModal(callScreen.template)  // already built; make sure it's the one up
             return
         }
         callScreen?.detach()
         let traits = interfaceController.carTraitCollection
-        let screen = CarPlayCallScreen(talk: talk, scale: traits.displayScale, style: traits.userInterfaceStyle) {
-            [weak self] screen, notice in
+        let screen = CarPlayCallScreen(talk: talk, scale: traits.displayScale, style: traits.userInterfaceStyle,
+                                       endOnly: endOnly) { [weak self] screen, notice in
             self?.callScreenClosed(screen, notice: notice)
         }
         callScreen = screen
@@ -594,7 +657,7 @@ final class CarPlayCoordinator {
         // would lose a call the server had already created (see `disconnect()`).
         if isPreparing { startTask?.cancel() }
         startTask = nil
-        preparing = nil
+        endPreparing()
         for talk in Self.callsAwaitingResult { talk.cancelResultPolling() }
         Self.callsAwaitingResult = []
         replaceSessions()
@@ -715,7 +778,7 @@ final class CarPlayCoordinator {
     }
 
     /// A short message with OK. Wording rule: say what's wrong, never tell the driver to use
-    /// the phone. `shorter` is used where the car's screen has less room.
+    /// the phone. `shorter` is used where the screen has less room.
     private func showAlert(_ message: String, shorter: String? = nil) {
         guard isConnected else { return }
         weak var shownAlert: CPAlertTemplate?

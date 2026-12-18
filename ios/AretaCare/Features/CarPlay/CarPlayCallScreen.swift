@@ -31,9 +31,14 @@ final class CarPlayCallScreen {
     }
 
     let talk: TalkViewModel
+    /// Built while "Use in CarPlay & HomeView" is off, for a call started on the phone: End
+    /// is the only button. In a car that call's audio has moved there and the driver needs a
+    /// way to end it; at a household screen nobody should be able to unmute it (review, Dec
+    /// 14, 2026). The coordinator builds a new screen when the setting changes.
+    let endOnly: Bool
     /// Each state carries its own buttons (iOS 26.4): End everywhere, plus Mute while the
-    /// call is live (Unmute, its microphone slashed, while muted). No microphone track exists
-    /// while connecting. The states share the same button objects: CarPlay identifies a
+    /// call is live (Unmute, its microphone slashed, while muted), unless `endOnly`. No
+    /// microphone track exists while connecting. The states share the same button objects: CarPlay identifies a
     /// button by its object, so a shared one stays on screen through a state change, while a
     /// different object for each state was swapped out at every change, and a tap that
     /// landed during the swap was lost.
@@ -44,7 +49,7 @@ final class CarPlayCallScreen {
         let template = CPVoiceControlTemplate(voiceControlStates: State.allCases.map { state in
             let voiceState = makeState(state)
             let buttons: [CPButton] = switch state {
-            case .connecting: [end]
+            case _ where endOnly, .connecting: [end]
             case .muted: [unmute, end]
             default: [mute, end]
             }
@@ -104,9 +109,10 @@ final class CarPlayCallScreen {
     private var isClosed = false
 
     /// `scale` and `style` are the car screen's (`carTraitCollection`), for the images.
-    init(talk: TalkViewModel, scale: CGFloat, style: UIUserInterfaceStyle,
+    init(talk: TalkViewModel, scale: CGFloat, style: UIUserInterfaceStyle, endOnly: Bool = false,
          onClose: @escaping (CarPlayCallScreen, TalkViewModel.Notice?) -> Void) {
         self.talk = talk
+        self.endOnly = endOnly
         self.scale = scale
         self.darkBackground = style != .light
         self.onClose = onClose
@@ -292,8 +298,10 @@ final class CarPlayCallScreen {
     private func muteButton(muting: Bool) -> CPButton {
         // The Unmute button shows the slashed microphone: the state it ends.
         let button = CPButton(image: CarPlayImages.muteButton(muted: !muting)) { [weak self] _ in
-            guard let self else { return }
-            AuthManager.shared.recordActivity()
+            // A tap that lands after AretaCare was turned off here (from a screen built before):
+            // never unmute; muting is still allowed.
+            guard let self, muting || CarPlaySettings.isEnabled else { return }
+            if CarPlaySettings.isEnabled { AuthManager.shared.recordActivity() }
             if self.talk.isMuted == muting {
                 // Already so: the screen is behind, and a tap that changes nothing wouldn't
                 // fix it. Show the call as it is.

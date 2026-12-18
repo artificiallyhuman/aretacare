@@ -824,7 +824,7 @@ const About = () => {
               <div>
                 <h5 className="font-semibold text-gray-900 dark:text-white mb-2">Automatic Timeout Protection</h5>
                 <p className="leading-relaxed">
-                  If you're inactive for 30 minutes, AretaCare automatically logs you out. This helps protect you if you leave your computer unattended at home, in a hospital, or on a shared device. In the iOS app, the timeout is replaced by the Face ID or Touch ID lock when you turn that on, and pauses while you're using AretaCare in CarPlay.
+                  If you're inactive for 30 minutes, AretaCare automatically logs you out. This helps protect you if you leave your computer unattended at home, in a hospital, or on a shared device. In the iOS app, the timeout is replaced by the Face ID or Touch ID lock when you turn that on, and pauses while you're using AretaCare in CarPlay or on HomeView.
                 </p>
               </div>
               <div>

@@ -1926,7 +1926,7 @@ def test_tool_replies_in_the_car_never_send_the_driver_to_a_screen(client, db, a
         "new_value": {"dose": "20 mg"}, "reasoning": "Said the cardiologist doubled it.",
     })
     assert not is_error and "NOT changed" in text
-    assert "screen" not in text.lower() and "parked" in text
+    assert "screen" not in text.lower() and "later" in text and "parked" not in text
 
 
 
@@ -1940,14 +1940,52 @@ def test_driving_rules_keep_emergencies_and_read_backs_whole():
     assert "never suggest texting" in voice.lower() and "never by text" in backend
 
 
-def test_only_before_a_visit_gives_the_backend_its_question_rules(client, db, alice, talk_on):
+def test_carplay_rules_fit_homeview_too():
+    # HomeView shows the same CarPlay screen at home, and nothing tells the app which one a
+    # call comes from. The rules stay safe for a driver, but don't assume one: no "when
+    # you're parked", and pulling over only "if they're driving".
+    voice, backend = ai_config.TALK_DRIVING_INSTRUCTIONS, ai_config.TALK_BACKEND_DRIVING_NOTE
+    for text in (voice, backend, ai_config.TALK_DRIVING_HANDOFF):
+        assert "HomeView" in text and "parked" not in text
+    for text in (voice, backend):
+        assert "hands-free" in text and "if they're driving, after pulling over" in text
+        assert "in the app for later" in text
+    for cue in ai_config.TALK_OPENING_CUES.values():
+        assert "in the car" not in cue
+
+
+def test_every_call_gives_the_backend_its_question_rules(client, db, alice, talk_on):
+    # They used to come only with "Before a visit". The CarPlay screen no longer offers that
+    # start, so someone getting ready for a visit asks plain Talk, and the backend writes
+    # the questions under the same rules on every call.
     grant_talk_consent(db, alice)
-    assert start(client, alice, surface="carplay", opening="visit_prep").status_code == 201
-    assert start(client, _end_live_calls(db, alice), surface="carplay", opening="catch_up").status_code == 201
-    _voice, prep_backend = _voice_and_backend(talk_on[0])
-    _voice, catch_up_backend = _voice_and_backend(talk_on[1])
-    assert ai_config.TALK_BACKEND_OPENING_NOTES["visit_prep"] in prep_backend
-    assert ai_config.TALK_BACKEND_OPENING_NOTES["visit_prep"] not in catch_up_backend
+    assert start(client, alice).status_code == 201
+    assert start(client, _end_live_calls(db, alice), surface="carplay", opening="share_update").status_code == 201
+    assert start(client, _end_live_calls(db, alice), surface="carplay", opening="visit_prep").status_code == 201
+    rules = ai_config.TALK_BACKEND_INSTRUCTIONS.split("QUESTIONS FOR THE CARE TEAM:")[1].split("\n\n")[0]
+    assert "without implying an answer" in rules and "treatment change" in rules
+    for config in talk_on[:3]:
+        _voice, backend = _voice_and_backend(config)
+        assert rules in backend
+
+
+def test_the_call_journal_keeps_out_what_the_person_declined_to_save():
+    # "Share an update" ends by offering to save a journal entry. The journal written from the
+    # call's transcript afterwards (recording and transcript-only saves alike) used to have no
+    # rule for a "no", so the update could be saved anyway after the person declined.
+    prompt = ai_config.TALK_JOURNAL_SYNTHESIS_PROMPT
+    not_record = prompt.split("WHAT NOT TO RECORD:")[1].split("\n\n")[0]
+    assert "declined" in not_record and "create no entry about it" in not_record
+    assert "Other things they said in the conversation are recorded as usual." in not_record
+
+
+def test_share_an_update_assumes_no_visit_and_keeps_the_debrief_care():
+    text = ai_config.TALK_OPENINGS["share_update"]
+    assert "Don't assume what it's about" in text and "visit" in text
+    assert "Confirm names, doses, and dates exactly" in text
+    assert "Don't interpret or comment" in text and "emergency rules above come first" in text
+    assert "It waits for their review in the app." in text
+    assert '"Share an update"' in ai_config.TALK_OPENING_CUES["share_update"]
 
 
 def _end_live_calls(db, account):
@@ -1988,7 +2026,6 @@ def test_every_opening_the_api_accepts_has_its_text():
     literal = next(arg for arg in get_args(annotation) if get_origin(arg) is Literal)
     assert set(get_args(literal)) == set(ai_config.TALK_OPENINGS)
     assert set(ai_config.TALK_OPENING_CUES) == set(ai_config.TALK_OPENINGS)
-    assert set(ai_config.TALK_BACKEND_OPENING_NOTES) <= set(ai_config.TALK_OPENINGS)
 
 
 def test_status_tells_carplay_this_server_has_the_driving_rules(client, alice):
@@ -2033,11 +2070,11 @@ def test_profile_refusals_in_the_car_never_send_the_driver_to_a_screen(client, d
     _talk_id, token = live_call(db, alice, surface="carplay")
     cleared, is_error = call_tool(client, token, "suggest_profile_change", {
         "section": "additional_notes", "change_type": "delete", "reasoning": "Asked to clear it."})
-    assert is_error and "parked" in cleared and "screen" not in cleared.lower()
+    assert is_error and "later" in cleared and "screen" not in cleared.lower()
     too_many, is_error = call_tool(client, token, "suggest_profile_change", {
         "section": "medications", "change_type": "add", "new_value": {"name": "Aspirin"},
         "reasoning": "Started today."})
-    assert is_error and "parked" in too_many and "screen" not in too_many.lower()
+    assert is_error and "later" in too_many and "screen" not in too_many.lower()
 
 def test_an_evening_call_is_journaled_on_the_callers_date(db, alice, finalize_stubs):
     talk_id, _token = live_call(db, alice)
