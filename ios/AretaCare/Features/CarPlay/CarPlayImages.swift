@@ -20,14 +20,14 @@ enum CarPlayImages {
         let bottom: UIColor
     }
 
-    /// Talk, the main start: bright teal with a white waveform.
-    private static let talkColors = Gradient(top: UIColor(hex: 0x18AE98), bottom: UIColor(hex: 0x0B7A6C))
-    /// Catch me up and Share an update: deep teal with a mint symbol, so Talk leads. One
-    /// version for every screen: it reads on HomeView's light screen and a car's dark one.
-    /// (A light and a dark version, picked by the screen's appearance, came out dark on
-    /// HomeView's light screen: it doesn't report its appearance reliably.)
-    private static let shortcutColors = Gradient(top: UIColor(hex: 0x2A625D), bottom: UIColor(hex: 0x163F3B))
-    private static let shortcutSymbol = UIColor(hex: 0x6FE6CB)
+    /// The three starts (Talk, Catch me up, Share an update): bright teal with a white symbol,
+    /// all alike. Talk leads by being first, not by its color: the shortcuts were deep teal
+    /// with a mint symbol, which looked like a different set and read less clearly (Rob, in
+    /// the Subaru, Dec 18, 2026). One version for every screen: it reads on HomeView's light
+    /// screen and a car's dark one. (A light and a dark version, picked by the screen's
+    /// appearance, came out dark on HomeView's light screen: it doesn't report its appearance
+    /// reliably.)
+    private static let startColors = Gradient(top: UIColor(hex: 0x18AE98), bottom: UIColor(hex: 0x0B7A6C))
     /// A care session with no color of its own: the app icon's navy.
     private static let sessionColors = Gradient(top: UIColor(hex: 0x1C5D93), bottom: UIColor(hex: 0x0A355C))
     /// The care session row before there's a care session to show.
@@ -37,10 +37,9 @@ enum CarPlayImages {
     /// actions apart from the round care-session and people icons below them. (As buttons
     /// above the list they were rounded squares too: CarPlay draws a rounded-square backing
     /// behind those, and round icons left its corners showing on HomeView, Dec 14, 2026.)
-    static func startRowIcon(_ symbol: String, primary: Bool, scale: CGFloat) -> UIImage {
+    static func startRowIcon(_ symbol: String, scale: CGFloat) -> UIImage {
         let side = listSide
-        return tile(symbol, colors: primary ? talkColors : shortcutColors, symbolColor: primary ? .white : shortcutSymbol,
-                    cornerRadius: side * 0.22, symbolInset: 0.2, side: side, scale: scale)
+        return tile(symbol, colors: startColors, cornerRadius: side * 0.22, symbolInset: 0.2, side: side, scale: scale)
     }
 
     /// A care session's icon (its row on the landing screen, and the list of care sessions):

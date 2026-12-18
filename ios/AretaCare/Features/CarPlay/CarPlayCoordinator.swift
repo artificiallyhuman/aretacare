@@ -7,7 +7,7 @@ import UIKit
 ///
 /// Landing screen (Rob's brief, Dec 14, 2026): a list titled AretaCare in two groups. First
 /// the three one-tap starts as rows, each with a square icon and a short line saying what it
-/// does: Talk (bright teal), Catch me up and Share an update (deep teal). Then, under a "Care
+/// does: Talk, Catch me up and Share an update, all bright teal. Then, under a "Care
 /// session" header, one row: the care session's name and colored heart, with who can see it
 /// on the second line ("Shared with Sarah & Tom", or "Only you"), opening the list of care
 /// sessions to switch to. Who can see it was a row and a screen of its own for a few hours
@@ -253,17 +253,14 @@ final class CarPlayCoordinator {
         /// What it does, in a few words under the title.
         let detail: String
         let symbol: String
-        /// Talk: the bright icon. The shortcuts are deep teal, so Talk leads.
-        let primary: Bool
         let opening: TalkOpening?
     }
 
     private static let starts = [
-        Start(title: "Talk", detail: "Start a conversation", symbol: "waveform", primary: true, opening: nil),
-        Start(title: "Catch me up", detail: "Hear what's new", symbol: "sun.horizon.fill", primary: false,
-              opening: .catchUp),
+        Start(title: "Talk", detail: "Start a conversation", symbol: "waveform", opening: nil),
+        Start(title: "Catch me up", detail: "Hear what's new", symbol: "sun.horizon.fill", opening: .catchUp),
         Start(title: "Share an update", detail: "A visit, a medication, a symptom", symbol: "square.and.pencil",
-              primary: false, opening: .shareUpdate),
+              opening: .shareUpdate),
     ]
 
     /// The care session row. Without a care session it's disabled, carries no names and says
@@ -286,8 +283,8 @@ final class CarPlayCoordinator {
     /// Built for what the screen shows at connect, so the first screen needs no reload.
     private func makeLanding() -> CPListTemplate {
         startItems = Self.starts.map { start in
-            let item = CPListItem(text: start.title, detailText: start.detail, image: CarPlayImages.startRowIcon(
-                start.symbol, primary: start.primary, scale: carScale))
+            let item = CPListItem(text: start.title, detailText: start.detail,
+                                  image: CarPlayImages.startRowIcon(start.symbol, scale: carScale))
             item.handler = { [weak self] _, completion in
                 guard let self else { return completion() }
                 self.startCall(opening: start.opening, done: completion)
