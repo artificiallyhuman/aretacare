@@ -449,6 +449,10 @@ class ProfileService:
         3. Otherwise asks the AI for changes and queues every one, additions included, in
            pending_changes for the person to accept or reject (screened for repeats first)
 
+        Rolls the session back before the model call to release its connection (keeping
+        the activity cursors, see `_release_connection`), so call it with no other unsaved
+        writes on the session.
+
         Args:
             db: Database session
             session_id: The session ID
@@ -488,6 +492,24 @@ class ProfileService:
             logger.error(f"Error updating profile: {str(e)}", exc_info=True)
             db.rollback()
             raise
+
+    # The activity cursors `_gather_new_activity` moves without saving.
+    _ACTIVITY_CURSORS = ("last_processed_journal_id", "last_processed_conversation_id")
+
+    @staticmethod
+    def _release_connection(db: Session, profile: Profile) -> Dict[str, Optional[int]]:
+        """Roll back before a model call, which can take minutes, so no connection is held
+        through it. The only unsaved changes then are the activity cursors: returns them
+        for `_restore_cursors` to set again before the commit. Dropping them would hand the
+        same activity to the next update, and its suggestions would come back."""
+        cursors = {name: getattr(profile, name) for name in ProfileService._ACTIVITY_CURSORS}
+        db.rollback()
+        return cursors
+
+    @staticmethod
+    def _restore_cursors(profile: Profile, cursors: Dict[str, Optional[int]]) -> None:
+        for name, value in cursors.items():
+            setattr(profile, name, value)
 
     @staticmethod
     async def _gather_new_activity(
@@ -703,6 +725,7 @@ class ProfileService:
             user_prompt = ai_config.PROFILE_INITIAL_PROMPT.format(
                 historical_data=wrap_untrusted(historical_data, source="care_session_history")
             )
+            cursors = ProfileService._release_connection(db, profile)
 
             # Call OpenAI
             response = await guarded_responses_create(
@@ -748,6 +771,7 @@ class ProfileService:
                 raise ValueError("AI profile output did not match the profile schema")
 
             # Update profile
+            ProfileService._restore_cursors(profile, cursors)
             profile.profile_data = profile_data
             profile.last_ai_update = datetime.utcnow()
             profile.updated_at = datetime.utcnow()
@@ -789,6 +813,7 @@ class ProfileService:
                 pending_changes=wrap_untrusted(waiting, source="pending_suggestions"),
                 new_activity=wrap_untrusted(new_activity, source="new_activity")
             )
+            cursors = ProfileService._release_connection(db, profile)
 
             # Call OpenAI
             response = await guarded_responses_create(
@@ -823,6 +848,7 @@ class ProfileService:
             # manual edits rewrite it too, and the model call above can take minutes.
             # profile_data is re-read too (never written here), for the duplicate check.
             db.refresh(profile, attribute_names=["pending_changes", "profile_data"], with_for_update=True)
+            ProfileService._restore_cursors(profile, cursors)
             pending = list(profile.pending_changes or [])
 
             # Process all suggested changes from AI
