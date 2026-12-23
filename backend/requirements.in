@@ -13,7 +13,7 @@
 # fastapi and uvicorn move as a pair, in their own change, with the test suite
 # (backend/tests) run against the result: on a 0.x line a minor bump carries no
 # compatibility promise.
-fastapi==0.162.7
+fastapi==0.163.2
 uvicorn[standard]==0.54.0
 sqlalchemy==2.1.9
 psycopg2-binary==2.9.13
