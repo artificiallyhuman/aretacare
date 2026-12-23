@@ -157,7 +157,11 @@ class JournalService:
         user_id: Optional[str] = None,
         auto_commit: bool = True
     ) -> JournalSynthesisResult:
-        """Synthesize comprehensive journal entry from uploaded medical document using native file support"""
+        """Synthesize comprehensive journal entry from uploaded medical document using native file support.
+
+        Rolls the session back before the model call to release its connection, so call
+        it with no unsaved writes on the session.
+        """
         try:
             # Truncate document text if too long for complete analysis
             text_truncated = False
@@ -174,6 +178,9 @@ class JournalService:
             # Get document-sourced entries with wider window for multi-part detection
             doc_entries = self._get_document_sourced_entries(session_id, days=30)
             doc_context = self._format_document_entries_brief(doc_entries)
+            # Both are strings now: release the connection so it isn't held across the
+            # model call, which can take minutes (the session reacquires on next query).
+            self.db.rollback()
 
             # Get today's date for context
             today = entry_date if entry_date else date.today()
@@ -414,7 +421,7 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
                     try:
                         suggested_date = date.fromisoformat(entry["entry_date"])
                     except (ValueError, TypeError):
-                        logger.warning(f"Invalid entry_date '{entry.get('entry_date')}', using today")
+                        logger.warning("Invalid entry_date in the model's reply, using today")
                         suggested_date = entry_date if entry_date else date.today()
                 else:
                     suggested_date = entry_date if entry_date else date.today()
@@ -472,7 +479,8 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
 
         except json.JSONDecodeError as e:
             logger.error(f"JSON decode error during document journal synthesis: {e}")
-            logger.error(f"Response text: {text if 'text' in locals() else 'No text'}")
+            # The reply is health content: log its size, never the text.
+            logger.error(f"Unparseable reply: {len(text) if 'text' in locals() and text else 0} chars")
             return JournalSynthesisResult(
                 should_create=False,
                 reasoning="Error parsing AI response",
@@ -665,7 +673,7 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
                     try:
                         suggested_date = date.fromisoformat(entry["entry_date"])
                     except (ValueError, TypeError):
-                        logger.warning(f"Invalid entry_date '{entry.get('entry_date')}', using today")
+                        logger.warning("Invalid entry_date in the model's reply, using today")
                         suggested_date = entry_date if entry_date else date.today()
                 else:
                     suggested_date = entry_date if entry_date else date.today()
@@ -728,7 +736,8 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
 
         except json.JSONDecodeError as e:
             logger.error(f"JSON decode error during audio journal synthesis: {e}")
-            logger.error(f"Response text: {text if 'text' in locals() else 'No text'}")
+            # The reply is health content: log its size, never the text.
+            logger.error(f"Unparseable reply: {len(text) if 'text' in locals() and text else 0} chars")
             return JournalSynthesisResult(
                 should_create=False,
                 reasoning="Error parsing AI response",
@@ -762,10 +771,16 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
         `restated_records`: the reply was written after chat looked up existing records
         (chat_tools). Dedup below sees only the last 7 days, so without the note an
         answer that recounts a months-old entry would be journaled again as new.
+
+        Rolls the session back before the model call to release its connection, so call
+        it with no unsaved writes on the session.
         """
         try:
             recent_entries = self._get_recent_entries(session_id, days=7)
             recent_context = self._format_recent_journal_brief(recent_entries)
+            # Consumed into a string: release the connection so it isn't held across the
+            # model call (the session reacquires on next query).
+            self.db.rollback()
 
             # Get today's date for context
             today = entry_date if entry_date else date.today()
@@ -915,7 +930,7 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
                     try:
                         suggested_date = date.fromisoformat(entry["entry_date"])
                     except (ValueError, TypeError):
-                        logger.warning(f"Invalid entry_date '{entry.get('entry_date')}', using today")
+                        logger.warning("Invalid entry_date in the model's reply, using today")
                         suggested_date = entry_date if entry_date else date.today()
                 else:
                     suggested_date = entry_date if entry_date else date.today()
@@ -967,7 +982,8 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
 
         except json.JSONDecodeError as e:
             logger.error(f"JSON decode error during journal synthesis: {e}")
-            logger.error(f"Response text: {text if 'text' in locals() else 'No text'}")
+            # The reply is health content: log its size, never the text.
+            logger.error(f"Unparseable reply: {len(text) if 'text' in locals() and text else 0} chars")
             return JournalSynthesisResult(
                 should_create=False,
                 reasoning="Error parsing AI response",
@@ -1605,7 +1621,6 @@ IMPORTANT: Respond with ONLY a valid JSON object in this exact format, with no a
                         details={
                             "entry_type": entry_data.entry_type.value if entry_data.entry_type else None,
                             "entry_date": entry_date.isoformat() if entry_date else None,
-                            "title": entry_data.title[:100] if entry_data.title else None
                         }
                     )
                 except Exception:
