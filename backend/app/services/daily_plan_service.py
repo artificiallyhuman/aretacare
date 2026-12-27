@@ -117,6 +117,9 @@ class DailyPlanService:
             already existed is returned as is, with created False. Clients call this
             whenever /check says a digest is due, and /check uses the server's UTC date,
             so in US evenings it is routinely called for a day that already has one.
+
+        Rolls the session back before the model call to release its connection, so call
+        it with no unsaved writes on the session.
         """
         try:
             logger.info(f"Generating daily plan for session {session_id}, user_date={user_date}")
@@ -163,6 +166,10 @@ class DailyPlanService:
                     status_code=400,
                     detail="Insufficient data to generate daily plan. Please add journal entries or have conversations first."
                 )
+
+            # The context is plain data now: release the connection so it isn't held
+            # across the model call (the session reacquires one to save the plan).
+            db.rollback()
 
             # 5. Generate plan using the chat model
             logger.info(f"Generating plan content via OpenAI")

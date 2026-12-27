@@ -416,7 +416,7 @@ PUT    /api/profile/{session_id}                        # Manual full profile up
 PATCH  /api/profile/{session_id}/section                # Update a single section (see valid sections below)
 GET    /api/profile/{session_id}/pending-changes        # Get pending AI-suggested changes
 POST   /api/profile/{session_id}/pending-changes/review # Accept/reject pending changes
-POST   /api/profile/{session_id}/regenerate             # Regenerate from scratch
+POST   /api/profile/{session_id}/regenerate             # Regenerate from scratch (the current profile is replaced only once the new one is ready; 400 if there is nothing to build from)
 DELETE /api/profile/{session_id}                        # Delete profile
 GET    /api/profile/{session_id}/export                 # Export as JSON or PDF (PDF carries a disclaimer)
 ```

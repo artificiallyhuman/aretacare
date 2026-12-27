@@ -1,9 +1,11 @@
 # Backend tests
 
-A small, fast regression suite for the behaviour that is most expensive to get wrong:
-care-session isolation, authentication and token handling, admin gating, and request
-limits. It runs the real application against a real PostgreSQL (with pgvector) and
-makes no calls to OpenAI, S3 or SMTP.
+A regression suite for the behaviour that is most expensive to get wrong: care-session
+isolation, authentication and token handling, admin gating, and request limits; and, for
+the AI features (chat, Talk, journal synthesis, the Health Profile, the Daily Digest),
+what they save, what reaches logs and Sentry, and that no database connection is held
+while the model runs. It runs the real application against a real PostgreSQL (with
+pgvector) and makes no calls to OpenAI, S3 or SMTP: the model is scripted.
 
 ## Run locally
 

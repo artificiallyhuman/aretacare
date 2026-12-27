@@ -359,10 +359,12 @@ const Conversation = () => {
   }, [activeSessionId]);
 
   // Every 10 seconds, pick up what changed elsewhere (a collaborator, or the same person's
-  // phone): messages sent, edited or reset away, and a reply whose request was cut off
+  // phone): messages sent, edited or reset away, and a reply whose request was cut off.
+  // An empty chat too, so the first message in a new care session shows up for everyone, but
+  // only once it has loaded: a failed load looks just as empty.
   const latestMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
-    if (activeSessionId && messages.length > 0) {
+    if (activeSessionId && historyLoaded && !historyError) {
       const interval = setInterval(() => {
         // Don't poll a hidden tab - the user sees nothing and it burns rate limit
         if (document.visibilityState !== 'visible') return;
@@ -376,7 +378,7 @@ const Conversation = () => {
     // just the count: a saved message replaces its temporary copy one for one, and a poll
     // still comparing with the temporary ID never finds anything newer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, messages.length, latestMessageId, isAITyping, loading]);
+  }, [activeSessionId, messages.length, latestMessageId, isAITyping, loading, historyLoaded, historyError]);
 
   const loadConversationHistory = async (sessionId = activeSessionId) => {
     if (!sessionId) return;
@@ -478,7 +480,7 @@ const Conversation = () => {
   };
 
   const checkForNewMessages = async () => {
-    if (!activeSessionId || messages.length === 0 || isAITyping || loading) return;
+    if (!activeSessionId || !historyLoaded || historyError || isAITyping || loading) return;
 
     const sessionId = activeSessionId;
     const latestIdBefore = messages[messages.length - 1]?.id;

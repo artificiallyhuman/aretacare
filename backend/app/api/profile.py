@@ -24,7 +24,7 @@ from ..schemas.profile import (
     PendingChangesReview,
     ProfileExportFormat
 )
-from ..services.profile_service import ProfileService
+from ..services.profile_service import NothingToBuildFrom, ProfileService
 
 router = APIRouter()
 
@@ -267,7 +267,9 @@ async def regenerate_profile(
     """
     Regenerate the profile from scratch.
 
-    This deletes the existing profile and creates a new one from all available data.
+    Writes a new profile from all available data, which replaces the existing one (manual
+    edits and waiting suggestions included) once it is ready. If that fails, or there is
+    nothing to build from (400), the existing profile stays as it was.
     Requires confirmation (confirm=true) to proceed.
     """
     # Verify user has access to session (owner or collaborator)
@@ -287,8 +289,17 @@ async def regenerate_profile(
     try:
         profile = await ProfileService.regenerate_profile(db, session_id, user_id=current_user.id)
         return profile
+    except NothingToBuildFrom:
+        raise HTTPException(
+            status_code=400,
+            detail="There's nothing in your conversations or journal entries to build a Health Profile from yet. "
+                   "Your current profile was kept."
+        )
     except Exception as e:
-        raise HTTPException(status_code=500, detail="Failed to regenerate profile. Please try again.")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to regenerate the profile. Your current one wasn't changed. Please try again."
+        )
 
 
 @router.delete("/{session_id}")
