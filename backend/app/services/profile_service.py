@@ -267,6 +267,21 @@ def _blank(value: Any) -> bool:
     return value in _EMPTY or (isinstance(value, str) and not value.strip())
 
 
+def _comparable(value: Any) -> Any:
+    """A profile section as compared by `_keep_saved_meanwhile`: without blanks and with lists
+    in a fixed order. Saving one section on the web sends the whole profile back with every
+    field filled in and its lists re-sorted, which isn't an edit of the other sections."""
+    if isinstance(value, dict):
+        return {k: v for k, v in ((k, _comparable(v)) for k, v in value.items()) if not _blank(v)}
+    if isinstance(value, list):
+        return sorted((_comparable(v) for v in value), key=lambda v: json.dumps(v, sort_keys=True, default=str))
+    return None if _blank(value) else value
+
+
+class NothingToBuildFrom(Exception):
+    """A regeneration found nothing to write a profile from. The current one is kept."""
+
+
 class Screened(NamedTuple):
     """What to do with a new profile suggestion (ProfileService.screen_suggestion)."""
     action: str                      # "queue" or "skip"
@@ -712,11 +727,18 @@ class ProfileService:
         db: Session,
         profile: Profile,
         activity: Dict,
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        regenerating: bool = False
     ) -> Profile:
-        """Generate initial profile from historical data"""
+        """Write a whole profile from historical data: the first one, or with `regenerating`
+        one that replaces the current profile and the suggestions waiting on it.
+
+        The stored profile isn't touched until the new one is ready and valid, so a failure
+        leaves it as it was, and what someone saves while the model runs is kept."""
         start_time = time.time()
         response = None
+        data_before = copy.deepcopy(profile.profile_data or {})
+        replaced_ids = {c.get("id") for c in profile.pending_changes or []} if regenerating else set()
         try:
             # Format historical data for the prompt
             historical_data = ProfileService._format_activity_for_prompt(activity)
@@ -769,10 +791,18 @@ class ProfileService:
                     f"{[(err.get('loc'), err.get('type')) for err in e.errors()[:5]]}"
                 )
                 raise ValueError("AI profile output did not match the profile schema")
+            if regenerating and not _comparable(profile_data):
+                raise NothingToBuildFrom()
 
-            # Update profile
+            # Update profile, from the row as it is now: the model call can take minutes, and
+            # manual edits, the review screen and Talk write to it too.
+            db.refresh(profile, with_for_update=True)
             ProfileService._restore_cursors(profile, cursors)
+            ProfileService._keep_saved_meanwhile(profile_data, data_before, profile.profile_data or {})
             profile.profile_data = profile_data
+            profile.pending_changes = ProfileService._reconcile_pending_changes(
+                profile_data, [c for c in profile.pending_changes or [] if c.get("id") not in replaced_ids]
+            )
             profile.last_ai_update = datetime.utcnow()
             profile.updated_at = datetime.utcnow()
 
@@ -782,12 +812,24 @@ class ProfileService:
             logger.info(f"Generated initial profile for session {profile.session_id}")
             return profile
 
+        except NothingToBuildFrom:
+            db.rollback()
+            raise
         except Exception as e:
             # Log failed API call
             await _log_profile_api_call("profile_initial", response, start_time, False, user_id, str(e))
             logger.error(f"Error generating initial profile: {str(e)}", exc_info=True)
             db.rollback()
             raise
+
+    @staticmethod
+    def _keep_saved_meanwhile(new_data: Dict, before: Dict, now: Dict) -> None:
+        """Put back into a newly written profile each section someone changed while the model
+        was writing it. `before` is the stored profile at the start, `now` the one stored
+        when it finished."""
+        for section in ProfileData.model_fields:
+            if _comparable(now.get(section)) != _comparable(before.get(section)):
+                new_data[section] = copy.deepcopy(now.get(section))
 
     @staticmethod
     async def _update_existing_profile(
@@ -1269,39 +1311,19 @@ class ProfileService:
         """
         Regenerate the profile from scratch using all available data.
 
-        This deletes the existing profile and creates a new one.
+        The current profile and its waiting suggestions are replaced only once the new one is
+        ready: deleting first lost them whenever the model call failed. Raises
+        NothingToBuildFrom, with the profile kept, when there is no activity to read or it
+        says nothing that belongs in a profile.
         """
-        # Delete existing profile if any
-        existing = db.query(Profile).filter(Profile.session_id == session_id).first()
-        if existing:
-            db.delete(existing)
-            db.commit()
-
-        # Create new profile
-        profile = Profile(
-            session_id=session_id,
-            profile_data={
-                "patient": None,
-                "caregivers": [],
-                "providers": [],
-                "conditions": [],
-                "medications": [],
-                "allergies": [],
-                "events": [],
-                "preferences": None
-            },
-            pending_changes=[],
-            last_processed_conversation_id=None,
-            last_processed_journal_id=None
+        profile = await ProfileService.get_or_create_profile(db, session_id)
+        activity = await ProfileService._gather_new_activity(db, session_id, profile, is_initial=True)
+        if not activity:
+            db.rollback()
+            raise NothingToBuildFrom()
+        return await ProfileService._generate_initial_profile(
+            db, profile, activity, user_id=user_id, regenerating=True
         )
-        db.add(profile)
-        db.commit()
-        db.refresh(profile)
-
-        # Now update with all available activity
-        profile, _ = await ProfileService.update_profile_from_activity(db, session_id, user_id=user_id)
-
-        return profile
 
     @staticmethod
     def update_profile_manually(
