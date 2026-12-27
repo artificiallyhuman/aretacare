@@ -743,11 +743,11 @@ final class ConversationViewModel {
     // MARK: - Polling
 
     /// Picks up what changed elsewhere (a collaborator, or the same person on the web):
-    /// messages sent, edited or reset away. Errors are silently ignored.
+    /// messages sent, edited or reset away. An empty chat too, so the first message in a new
+    /// care session shows up for everyone. Errors are silently ignored.
     func pollForNewMessages(sessionId: String) async {
         guard !isSending, !isLoading else { return }
         guard sessionId == activeSessionId else { return }
-        guard !messages.isEmpty else { return }
         // Reading far back: the newest messages were dropped to save memory, and
         // `reloadLatestIfNeeded` fetches them when the person returns to the bottom.
         guard !hasNewerTrimmed else { return }
@@ -774,7 +774,9 @@ final class ConversationViewModel {
                   messages.last?.id == latestIdBefore else { return }
 
             let synced = messages.synced(with: history)
-            if !history.hasMore { hasMore = false }  // a reset can leave nothing older to load
+            // A reset can leave nothing older to load. With nothing from the server on screen
+            // yet, this page is the first one, and says whether there is more.
+            if !history.hasMore || !messages.contains(where: { $0.id > 0 }) { hasMore = history.hasMore }
             guard synced != messages else { return }
             messages = synced
             totalCount = history.totalCount
